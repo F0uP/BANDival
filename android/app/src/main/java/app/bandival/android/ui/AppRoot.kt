@@ -116,7 +116,11 @@ fun AppRoot(activity: MainActivity) {
 
     LaunchedEffect(Unit) {
         repository.api.sessionEvents.collect {
-            nav.navigate("login") { popUpTo(0) }
+            // Also emitted by background work (notification polling) – only leave screens that need a session.
+            val route = nav.currentDestination?.route
+            if (route != null && route != "login" && route != "setup") {
+                runCatching { nav.navigate("login") { popUpTo(0) } }
+            }
         }
     }
 

@@ -37,6 +37,19 @@ fun transposeRoot(value: String, semitones: Int): String {
     return (if (flats) FLAT else SHARP)[next] + rest
 }
 
+private fun rootIndex(key: String?): Int? =
+    Regex("""^([A-H])([#b]?)""").find(key?.trim().orEmpty())?.destructured?.let { (letter, accidental) ->
+        NOTE_INDEX[(if (letter == "H") "B" else letter) + accidental]
+    }
+
+/** Semitones from one key to another, shortest way (−5 … +6); 0 if a key is unknown. Same rule as the web app. */
+fun semitonesBetween(from: String?, to: String?): Int {
+    val start = rootIndex(from) ?: return 0
+    val end = rootIndex(to) ?: return 0
+    val diff = ((end - start) % 12 + 12) % 12
+    return if (diff > 6) diff - 12 else diff
+}
+
 /** Transposes a chord symbol including slash bass ("G/B" → "A/C#"). */
 fun transposeChord(chord: String, semitones: Int): String {
     if (semitones % 12 == 0) return chord

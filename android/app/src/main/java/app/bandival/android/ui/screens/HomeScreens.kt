@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -155,7 +156,7 @@ fun EventCard(event: BandEvent, scope: AppScope, onRsvp: (String?) -> Unit) {
 @Composable
 fun HomeScreen(scope: AppScope, me: Me?, openTab: (Tab) -> Unit) {
     val repository = scope.repository
-    val bandId by repository.bandId.let { flow -> androidx.compose.runtime.produceState(flow.value) { flow.collect { value = it } } }
+    val bandId by repository.bandId.collectAsStateWithLifecycle()
     var refresh by remember { mutableIntStateOf(0) }
     val events = rememberResource(repository, bandId?.let { "/api/events?bandId=$it&upcoming=1&limit=6" }, EventsResponse.serializer(), refresh)
     val songs = rememberResource(repository, bandId?.let { "/api/songs?bandId=$it" }, SongsResponse.serializer(), refresh)
@@ -223,7 +224,7 @@ fun HomeScreen(scope: AppScope, me: Me?, openTab: (Tab) -> Unit) {
 @Composable
 fun CalendarScreen(scope: AppScope) {
     val repository = scope.repository
-    val bandId by repository.bandId.let { flow -> androidx.compose.runtime.produceState(flow.value) { flow.collect { value = it } } }
+    val bandId by repository.bandId.collectAsStateWithLifecycle()
     var refresh by remember { mutableIntStateOf(0) }
     val events = rememberResource(repository, bandId?.let { "/api/events?bandId=$it&upcoming=1&limit=60" }, EventsResponse.serializer(), refresh)
     val coroutines = rememberCoroutineScope()

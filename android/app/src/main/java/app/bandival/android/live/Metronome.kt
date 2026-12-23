@@ -64,6 +64,11 @@ class Metronome {
 
     val isRunning: Boolean get() = running
 
+    private companion object {
+        /** Time between pressing start and the first (count-in) click, on top of the output latency. */
+        const val START_LEAD_MS = 150L
+    }
+
     private fun click(frequency: Double, seconds: Double, gain: Double = 1.0): ShortArray {
         val length = (sampleRate * seconds).toInt()
         return ShortArray(length) { index ->
@@ -82,11 +87,24 @@ class Metronome {
         config = newConfig
         running = true
         _state.value = newConfig
-        val worker = Thread({ loop(alignToEpochMs) }, "bandival-metronome")
+        // Plan the grid synchronously: callers (live sync, Pulse) read gridStartEpochMs right after start().
+        // Building the AudioTrack on the worker thread takes a few ms, so the worker aligns to this plan.
+        val target = alignToEpochMs ?: (System.currentTimeMillis() + START_LEAD_MS + estimatedLatencyMs() + outputDelayMs)
+        if (alignToEpochMs == null) gridStartEpochMs = target
+        val worker = Thread({ loop(target) }, "bandival-metronome")
         worker.priority = Thread.MAX_PRIORITY
         thread = worker
         worker.start()
     }
+
+    private fun minBufferBytes(): Int =
+        AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(0)
+
+    /** Initial latency estimate (frames) until AudioTrack timestamps measure the real value. */
+    private fun initialLatencyFrames(): Double = max(minBufferBytes() / 2, sampleRate / 20).toDouble()
+
+    private fun estimatedLatencyMs(): Long =
+        (_measuredLatencyMs.value?.toDouble() ?: (initialLatencyFrames() * 1000.0 / sampleRate)).toLong()
 
     @Volatile private var pendingAlignEpochMs: Long? = null
 
@@ -109,9 +127,9 @@ class Metronome {
         _state.value = null
     }
 
-    private fun loop(alignToEpochMs: Long?) {
+    private fun loop(alignToEpochMs: Long) {
         val startConfig = config ?: return
-        val minBuffer = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val minBuffer = minBufferBytes()
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -123,8 +141,8 @@ class Metronome {
         val timestamp = AudioTimestamp()
         val countInBeats = startConfig.countInBars * startConfig.beatsPerBar
 
-        // Estimated latency until the real one is measured from AudioTrack timestamps.
-        var latencyFrames = max(minBuffer / 2, sampleRate / 20).toDouble()
+        // Estimated latency until the real one is measured from AudioTrack timestamps (same as in start()).
+        var latencyFrames = _measuredLatencyMs.value?.let { it * sampleRate / 1000.0 } ?: initialLatencyFrames()
         val startEpoch = System.currentTimeMillis()
         val startNanos = System.nanoTime()
         fun outputDelayFrames() = outputDelayMs * sampleRate / 1000.0
@@ -134,19 +152,18 @@ class Metronome {
         var frame = 0L
         var beatCounter = 0L
         var framesPerBeat = sampleRate * 60.0 / startConfig.bpm
-        var nextBeatFrame = sampleRate * 0.12
-        if (alignToEpochMs != null) {
-            val firstFrame = (alignToEpochMs - startEpoch) * sampleRate / 1000.0 - latencyFrames - outputDelayFrames()
-            if (firstFrame > sampleRate * 0.05) {
-                nextBeatFrame = firstFrame
-            } else {
-                val skipped = ceil((sampleRate * 0.05 - firstFrame) / framesPerBeat).toLong()
-                nextBeatFrame = firstFrame + skipped * framesPerBeat
-                beatCounter = skipped
-            }
+        var nextBeatFrame: Double
+        val firstFrame = (alignToEpochMs - startEpoch) * sampleRate / 1000.0 - latencyFrames - outputDelayFrames()
+        if (firstFrame > sampleRate * 0.05) {
+            nextBeatFrame = firstFrame
+        } else {
+            // Late (slow AudioTrack start or late joiner): skip into the running grid, keep the bar position.
+            val skipped = ceil((sampleRate * 0.05 - firstFrame) / framesPerBeat).toLong()
+            nextBeatFrame = firstFrame + skipped * framesPerBeat
+            beatCounter = skipped
         }
-        val initialCounter = beatCounter
-        gridStartEpochMs = (audibleEpoch(nextBeatFrame) - initialCounter * 60_000.0 / startConfig.bpm).toLong()
+        // The grid start stays exactly the planned/aligned time – it was already published by start().
+        gridStartEpochMs = alignToEpochMs
 
         var activeClick: ShortArray? = null
         var clickPosition = 0
@@ -213,15 +230,16 @@ class Metronome {
                 if (chunksSinceCalibration >= 50 && track.getTimestamp(timestamp)) {
                     chunksSinceCalibration = 0
                     val nowNanos = System.nanoTime()
+                    // Frame that is leaving the speaker right now (AudioTimestamp = presentation at the output).
                     val playedNow = timestamp.framePosition + (nowNanos - timestamp.nanoTime) * sampleRate / 1e9
-                    val measured = frame - playedNow
-                    // Wall clock and nanoTime drift apart slowly; re-anchor the estimate to elapsed time.
+                    // Model: frame f is audible at startEpoch + (f + L) / sampleRate. The frame audible now is
+                    // playedNow and "now" is elapsedFrames after start, so the real latency L = elapsed - playedNow
+                    // (start-up delay + buffer + output path). Anchored to nanoTime, which does not jump.
                     val elapsedFrames = (nowNanos - startNanos) * sampleRate / 1e9
-                    val drift = (frame - measured) - elapsedFrames
-                    val corrected = measured + drift
-                    if (measured > 0 && measured < sampleRate) {
-                        _measuredLatencyMs.value = (measured * 1000 / sampleRate).toInt()
-                        val delta = corrected - latencyFrames
+                    val target = elapsedFrames - playedNow
+                    if (target > 0 && target < sampleRate) {
+                        _measuredLatencyMs.value = (target * 1000 / sampleRate).toInt()
+                        val delta = target - latencyFrames
                         if (abs(delta) > sampleRate * 0.002) {
                             val step = delta.coerceIn(-framesPerBeat / 4, framesPerBeat / 4)
                             latencyFrames += step

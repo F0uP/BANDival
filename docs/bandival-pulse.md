@@ -31,7 +31,7 @@ Manufacturer Specific Data, Company ID `0xFFFF`, 18 Bytes, little-endian:
 | 2 | u8 | Version | `1` |
 | 3 | u16 | Session | Zufallszahl pro Leader-Handy |
 | 5 | u16 | Generation | ändert sich bei jedem Click-Start/Tempowechsel – **die neuere Generation führt** |
-| 7 | u8 | Flags | Bit 0 = läuft |
+| 7 | u8 | Flags | Bit 0 = läuft, Bit 1 = Absender führt die Songwechsel (auch ohne laufenden Click; für Pulse ohne Bedeutung) |
 | 8 | u16 | BPM × 10 | 200 … 4000 (20,0 … 400,0 BPM) |
 | 10 | u8 | Schläge pro Takt | z. B. 4 (bei 6/8: 2 punktierte Viertel) |
 | 11 | u8 | Notenwert | 4 = Viertel, 8 = Achtel |

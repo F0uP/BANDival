@@ -94,7 +94,7 @@ class ApiClient(private val baseUrl: () -> String?, val cookies: SharedCookieJar
             throw ApiException(0, "Keine Verbindung zum Server. Bist du offline?")
         }
         response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.body.string()
             if (it.isSuccessful) return@withContext text
             val message = runCatching { AppJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
                 ?: "Anfrage fehlgeschlagen (${it.code})."

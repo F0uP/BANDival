@@ -4,6 +4,7 @@ import app.bandival.android.live.PulseProtocol
 import app.bandival.android.music.SheetLine
 import app.bandival.android.music.meterFor
 import app.bandival.android.music.parseChordSheet
+import app.bandival.android.music.semitonesBetween
 import app.bandival.android.music.transposeChord
 import app.bandival.android.music.transposeRoot
 import org.junit.Assert.assertArrayEquals
@@ -20,6 +21,15 @@ class MusicTest {
         assertEquals("A/C#", transposeChord("G/B", 2))
         assertEquals("Eb", transposeRoot("F", -2))
         assertEquals("C", transposeRoot("C", 12))
+    }
+
+    @Test
+    fun gigKeyShift() {
+        assertEquals(2, semitonesBetween("C", "D"))
+        assertEquals(-2, semitonesBetween("Am", "Gm"))
+        assertEquals(1, semitonesBetween("H", "C"))
+        assertEquals(0, semitonesBetween(null, "C"))
+        assertEquals(0, semitonesBetween("C", ""))
     }
 
     @Test

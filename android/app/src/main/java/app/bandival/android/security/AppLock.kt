@@ -42,8 +42,17 @@ object AppLock {
     fun isAvailable(context: Context): Boolean =
         BiometricManager.from(context).canAuthenticate(authenticators()) == BiometricManager.BIOMETRIC_SUCCESS
 
+    private fun hasScreenLock(context: Context): Boolean =
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure != false
+
     fun onStart(context: Context) {
         if (!isEnabled(context)) return
+        // Screen lock removed in the system settings: the prompt can never succeed – do not lock the user out.
+        // (Only this case: a temporarily unavailable or unknown sensor must never open the app.)
+        if (!hasScreenLock(context)) {
+            _locked.value = false
+            return
+        }
         val away = SystemClock.elapsedRealtime() - backgroundedAt
         if (backgroundedAt == 0L || away > GRACE_MS) _locked.value = true
     }
@@ -65,6 +74,8 @@ object AppLock {
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 prompting = false
+                // Screen lock removed while the app was open: unlock instead of a permanent lock-out.
+                if (!hasScreenLock(activity)) _locked.value = false
                 onResult(false)
             }
         })

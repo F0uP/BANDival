@@ -21,6 +21,10 @@ class StageLinkTest {
         assertEquals(18, bytes.size)
         assertEquals(payload, StageBeacon.decode(bytes))
         assertEquals(null, StageBeacon.decode(bytes.copyOf(10)))
+        // Song leadership without a running click – older apps read it as "not running".
+        val pages = payload.copy(running = false, leadsSongs = true)
+        assertEquals(pages, StageBeacon.decode(StageBeacon.encode(pages)))
+        assertEquals(0, StageBeacon.encode(pages)[7].toInt() and 1)
     }
 
     /**

@@ -11,11 +11,11 @@ Native Android-App (Kotlin, Jetpack Compose, Material 3) für eure selbst gehost
 | Songs | Suche & Filter, **Lead Sheets** (ChordPro / Akkorde über Text) transponierbar, Instrumentenstimmen, Aufnahmen |
 | Aufnahmen | **Hintergrund-Wiedergabe** (Media3) mit Sperrbildschirm-/Kopfhörer-Steuerung, Tempo 50–100 %, ±10 s |
 | Live-Modus | Songs wischen, **sample-genaues Metronom** (AudioTrack, Latenz automatisch kalibriert), Einzähler, Beat-Blitz, Tap-Tempo, Auto-Start pro Song, **Vibration im Takt**, Uhr, Set-/Song-Timer, „Als nächstes“, Setlist-Übersicht, Bluetooth-Seitenwender (Songwechsel oder seitenweises Blättern), Medientasten & Lautstärketasten |
-| Bühnen-Sync | **Bühnen-Funk per Bluetooth-Broadcast** – ohne Kopplung, WLAN oder Internet; im selben WLAN zusätzlich UDP mit NTP-artigem Uhrenabgleich; online zusätzlich über den Server (für Browser) |
+| Bühnen-Sync | **Bühnen-Funk per Bluetooth-Broadcast** – ohne Kopplung, WLAN oder Internet; im selben WLAN zusätzlich UDP mit NTP-artigem Uhrenabgleich; online zusätzlich über den Server (für Browser). Songwechsel gelten auch ohne laufenden Click für alle |
 | Bandival Pulse | Protokoll v1 (BLE GATT) für das kommende Vibrations-Armband, siehe [`docs/bandival-pulse.md`](../docs/bandival-pulse.md) |
 | Ideen | **Sprachmemos aufnehmen** (AAC), anhören, zum Song machen |
 | Offline | alle geladenen Daten werden gecacht; der Live-Modus lädt die ganze Setlist vorab |
-| Benachrichtigungen | Abruf alle 15 min (WorkManager); sofort und ohne Google-Dienste über ntfy |
+| Benachrichtigungen | Abruf alle 15 min (WorkManager), Termine direkt mit **Kann / Vielleicht / Kann nicht** beantworten (auch offline, wird nachgesendet); sofort und ohne Google-Dienste über ntfy |
 | Desktop-Werkzeuge | Noteneditor, Bandkasse, Rider, Einstellungen laufen eingebettet – mit derselben Anmeldung (gemeinsamer Cookie-Speicher) |
 
 LAN-Server (`http://192.168…`) und eigene Zertifikate (User-CAs) werden unterstützt.
@@ -38,9 +38,9 @@ gradle testDebugUnitTest      # ChordPro-Parser, Transponieren, Pulse-Protokoll,
 
 ## Bauen
 
-Voraussetzungen: JDK 17, Android SDK (Platform 37, Build-Tools 37), Android Gradle Plugin 9 mit eingebauter Kotlin-Unterstützung (Kotlin 2.4). Am einfachsten: Ordner `android/` in Android Studio öffnen – Studio nutzt die Gradle-Version aus `gradle/wrapper/gradle-wrapper.properties` (9.9.1).
+Voraussetzungen: JDK 17, Android SDK (Platform 37.1, Build-Tools 37), Android Gradle Plugin 9 mit eingebauter Kotlin-Unterstützung (Kotlin 2.5). Am einfachsten: Ordner `android/` in Android Studio öffnen – Studio nutzt die Gradle-Version aus `gradle/wrapper/gradle-wrapper.properties` (9.9.4).
 
-Auf der Kommandozeile mit installiertem Gradle 9.9.1 (oder einmalig `gradle wrapper` ausführen, um `./gradlew` zu erzeugen):
+Auf der Kommandozeile mit installiertem Gradle 9.9.4 (oder einmalig `gradle wrapper` ausführen, um `./gradlew` zu erzeugen):
 
 ```bash
 cd android

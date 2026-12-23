@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -75,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -243,6 +246,28 @@ private class VoiceRecorder(private val context: Context) {
     }
 }
 
+/** A recorded idea that is not uploaded yet survives leaving the screen (e.g. offline in the rehearsal room). */
+private object IdeaDraftStore {
+    private const val PREFS = "idea_draft"
+
+    fun load(context: Context): Triple<File, Int, Pair<String, String>>? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val path = prefs.getString("path", null) ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        return Triple(file, prefs.getInt("seconds", 0), (prefs.getString("title", "") ?: "") to (prefs.getString("notes", "") ?: ""))
+    }
+
+    fun save(context: Context, file: File, seconds: Int, title: String, notes: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("path", file.absolutePath).putInt("seconds", seconds).putString("title", title).putString("notes", notes).apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IdeasScreen(scope: AppScope) {
@@ -254,9 +279,22 @@ fun IdeasScreen(scope: AppScope) {
     var recording by remember { mutableStateOf(false) }
     var seconds by remember { mutableLongStateOf(0) }
     var level by remember { mutableStateOf(0f) }
-    var draft by remember { mutableStateOf<Pair<File, Int>?>(null) }
-    var title by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+    val stored = remember { IdeaDraftStore.load(context) }
+    var draft by remember { mutableStateOf<Pair<File, Int>?>(stored?.let { it.first to it.second }) }
+    var title by remember { mutableStateOf(stored?.third?.first ?: "") }
+    var notes by remember { mutableStateOf(stored?.third?.second ?: "") }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+    // Persist the pending draft (file + texts) until it is uploaded or discarded.
+    LaunchedEffect(draft, title, notes) {
+        val pending = draft
+        if (pending != null) IdeaDraftStore.save(context, pending.first, pending.second, title, notes) else IdeaDraftStore.clear(context)
+    }
+    // The microphone delivers silence to apps without a visible activity: keep the screen on while recording.
+    val view = LocalView.current
+    DisposableEffect(recording) {
+        view.keepScreenOn = recording
+        onDispose { view.keepScreenOn = false }
+    }
     var uploading by remember { mutableStateOf(false) }
     val coroutines = rememberCoroutineScope()
     val now by scope.player.now.collectAsState()
@@ -279,6 +317,24 @@ fun IdeasScreen(scope: AppScope) {
         }
     }
     DisposableEffect(Unit) { onDispose { if (recording) recorder.stop() } }
+
+    confirmDelete?.let { ideaId ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Idee löschen?") },
+            text = { Text("Die Idee und ihre Aufnahme werden endgültig gelöscht.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    coroutines.launch {
+                        runCatching { scope.repository.deleteIdea(ideaId) }.onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
+                        refresh += 1
+                    }
+                }) { Text("Löschen") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Abbrechen") } },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -361,12 +417,7 @@ fun IdeasScreen(scope: AppScope) {
                                             Text(idea.title, style = MaterialTheme.typography.titleMedium)
                                             Text("${idea.createdBy?.displayName ?: ""} · ${formatDay(idea.createdAt)}${idea.durationSeconds?.let { " · " + formatDuration(it) } ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        IconButton(onClick = {
-                                            coroutines.launch {
-                                                runCatching { scope.repository.deleteIdea(idea.id) }.onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
-                                                refresh += 1
-                                            }
-                                        }) { Icon(Icons.Outlined.Delete, "Löschen") }
+                                        IconButton(onClick = { confirmDelete = idea.id }) { Icon(Icons.Outlined.Delete, "Löschen") }
                                     }
                                     if (!idea.notes.isNullOrBlank()) Text(idea.notes, style = MaterialTheme.typography.bodyMedium, maxLines = 4)
                                     if (idea.song != null) {
@@ -404,6 +455,11 @@ fun WebScreen(scope: AppScope, path: String) {
     var title by remember { mutableStateOf("Bandival") }
     var progress by remember { mutableIntStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // Updated from the WebView's history callback – reading canGoBack() during composition is never refreshed.
+    var canGoBack by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf<String?>(null) }
+    // Android ends the renderer when memory gets tight. A dead web view has to be replaced – otherwise it takes the app with it.
+    var rendererCrashes by remember { mutableIntStateOf(0) }
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val base = scope.app.serverUrl.orEmpty()
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -411,7 +467,7 @@ fun WebScreen(scope: AppScope, path: String) {
         fileCallback = null
     }
 
-    BackHandler(enabled = webView?.canGoBack() == true) { webView?.goBack() }
+    BackHandler(enabled = canGoBack) { webView?.goBack() }
 
     Scaffold(
         topBar = {
@@ -427,14 +483,14 @@ fun WebScreen(scope: AppScope, path: String) {
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            AndroidView(
+            key(rendererCrashes) { AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                        addJavascriptInterface(WebAppBridge(EmbeddedHost(ctx)), "BandivalAndroid")
+                        addJavascriptInterface(WebAppBridge(EmbeddedHost(ctx, onChangeServer = { scope.nav.navigate("setup") })), "BandivalAndroid")
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val url = request.url
@@ -447,6 +503,20 @@ fun WebScreen(scope: AppScope, path: String) {
 
                             override fun onPageFinished(view: WebView, url: String?) {
                                 title = view.title?.substringBefore(" · ")?.takeIf { it.isNotBlank() } ?: "Bandival"
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                canGoBack = view.canGoBack()
+                                currentUrl = url
+                            }
+
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                webView = null
+                                fileCallback = null
+                                canGoBack = false
+                                // Reopen the page; one that crashes again and again is closed instead.
+                                if (rendererCrashes < 2) rendererCrashes++ else scope.back()
+                                return true
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
@@ -479,6 +549,18 @@ fun WebScreen(scope: AppScope, path: String) {
                             }
                         }
                         setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                                // Created in the page: read it there and hand the bytes to the bridge.
+                                val quoted = org.json.JSONObject.quote(url)
+                                val mime = org.json.JSONObject.quote(mimeType ?: "")
+                                evaluateJavascript(
+                                    """(function(){var u=$quoted;var a=document.querySelector('a[href="'+u+'"]');var n=(a&&a.download)||'bandival-download';
+                                    fetch(u).then(function(r){return r.blob();}).then(function(b){var f=new FileReader();f.onloadend=function(){
+                                    var s=String(f.result);window.BandivalAndroid.saveDownload(n,b.type||$mime,s.substring(s.indexOf(',')+1));};f.readAsDataURL(b);});})();""",
+                                    null,
+                                )
+                                return@setDownloadListener
+                            }
                             runCatching {
                                 val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
                                 val request = DownloadManager.Request(Uri.parse(url)).apply {
@@ -497,26 +579,20 @@ fun WebScreen(scope: AppScope, path: String) {
                                 Toast.makeText(ctx, "Download gestartet: $fileName", Toast.LENGTH_SHORT).show()
                             }.onFailure { Toast.makeText(ctx, "Download fehlgeschlagen.", Toast.LENGTH_LONG).show() }
                         }
-                        loadUrl(if (path.startsWith("http")) path else base + path)
+                        loadUrl(currentUrl ?: if (path.startsWith("http")) path else base + path)
                         webView = this
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-            )
+                onRelease = { it.destroy() },
+            ) }
             if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webView?.destroy()
-            webView = null
         }
     }
 }
 
 /** Bridge host for embedded web screens (keep screen on, vibration for the web live mode). */
-private class EmbeddedHost(private val context: Context) : WebAppBridge.Host {
+private class EmbeddedHost(private val context: Context, private val onChangeServer: () -> Unit = {}) : WebAppBridge.Host {
     private val haptics = app.bandival.android.live.PhoneHaptics(context)
     override fun keepScreenOn(on: Boolean) {
         (context as? android.app.Activity)?.runOnUiThread {
@@ -525,7 +601,30 @@ private class EmbeddedHost(private val context: Context) : WebAppBridge.Host {
         }
     }
     override fun applyDarkMode(dark: Boolean) = Unit
-    override fun openServerSetup() = Unit
+    override fun openServerSetup() {
+        (context as? android.app.Activity)?.runOnUiThread { onChangeServer() }
+    }
+
+    override fun saveFile(fileName: String, mimeType: String, bytes: ByteArray) {
+        val saved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Bandival")
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("no uri")
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no stream")
+            } else {
+                val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("no directory")
+                File(directory, fileName).writeBytes(bytes)
+            }
+        }.isSuccess
+        (context as? android.app.Activity)?.runOnUiThread {
+            Toast.makeText(context, if (saved) "Gespeichert: Downloads/Bandival/$fileName" else "Download fehlgeschlagen.", Toast.LENGTH_LONG).show()
+        }
+    }
     override fun appVersion(): String = app.bandival.android.BuildConfig.VERSION_NAME
     override fun vibrate(durationMs: Long, amplitude: Int) {
         haptics.pulse(amplitude >= 200, app.bandival.android.live.HapticSettings(pulseMs = durationMs.toInt(), intensity = if (amplitude > 0) amplitude else 170))

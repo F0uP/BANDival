@@ -1,17 +1,19 @@
 name: Docker image
 
+# `latest` is what every default installation pulls (deploy.sh, `docker compose pull`). It is therefore only built
+# from main after the CI workflow (lint, typecheck, migrations, build, e2e, audit) finished successfully.
+# Release tags are built directly.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
+  push:
     tags: ["v*"]
-    paths:
-      - web/**
-      - services/**
-      - .github/workflows/release-image.yml
   workflow_dispatch:
 
 concurrency:
-  group: image-${{ github.ref }}
+  group: image-${{ github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -20,10 +22,13 @@ permissions:
 
 jobs:
   build-and-push:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -53,7 +58,7 @@ jobs:
           push: true
           platforms: linux/amd64
           build-args: |
-            BANDIVAL_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.sha) }}
+            BANDIVAL_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.event.workflow_run.head_sha || github.sha) }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -63,10 +68,13 @@ jobs:
 
   # Optional AI stem separation service (compose profile "ai")
   stem-splitter:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v4
 

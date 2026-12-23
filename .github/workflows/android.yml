@@ -37,9 +37,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Single source of truth is the wrapper file – so Dependabot's wrapper updates are really tested here.
+      - name: Gradle version
+        id: gradle
+        run: echo "version=$(sed -nE 's#^distributionUrl=.*/gradle-([0-9.]+)-(bin|all)\.zip$#\1#p' gradle/wrapper/gradle-wrapper.properties)" >> "$GITHUB_OUTPUT"
+
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "9.9.1"
+          gradle-version: ${{ steps.gradle.outputs.version }}
 
       - name: Version
         id: version

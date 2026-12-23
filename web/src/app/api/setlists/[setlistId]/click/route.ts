@@ -21,7 +21,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ set
         name: true,
         items: {
           orderBy: { position: "asc" },
-          select: { customTempoBpm: true, customDurationSeconds: true, song: { select: { title: true, tempoBpm: true, timeSignature: true, durationSeconds: true } } },
+          select: { customTempoBpm: true, customDurationSeconds: true, breakAfterMinutes: true, song: { select: { title: true, tempoBpm: true, timeSignature: true, durationSeconds: true } } },
         },
       },
     });
@@ -36,6 +36,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ set
         bpm: item.customTempoBpm !== null && item.customTempoBpm !== undefined ? Number(item.customTempoBpm) : item.song.tempoBpm ? Number(item.song.tempoBpm) : null,
         timeSignature: item.song.timeSignature,
         durationSeconds: item.customDurationSeconds ?? item.song.durationSeconds,
+        gapAfterSeconds: item.breakAfterMinutes ? item.breakAfterMinutes * 60 : null,
       })),
       { countInBars, gapSeconds, fileName: `${setlist.name}-click` },
     );

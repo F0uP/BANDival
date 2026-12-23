@@ -4,7 +4,7 @@ import { AuthError, requireAuthUser, requireBandAction } from "@/lib/auth";
 import { dateKeyInZone } from "@/lib/dates";
 import { HttpError } from "@/lib/http";
 import {
-  computeTotals, formatInvoiceNumber, itemSchema, missingMandatoryFields, parseInvoiceSettings, recipientSchema,
+  computeTotals, formatInvoiceNumber, numberRestartsYearly, itemSchema, missingMandatoryFields, parseInvoiceSettings, recipientSchema,
   type InvoiceItem, type InvoiceRecipient, type InvoiceSettings,
 } from "@/lib/invoice";
 import type { NextRequest } from "next/server";
@@ -83,9 +83,19 @@ export async function issueInvoice(args: {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       return await prisma.$transaction(async (tx) => {
-        const last = await tx.invoice.aggregate({ where: { bandId: args.bandId, year, sequence: { not: null } }, _max: { sequence: true } });
-        const sequence = (last._max.sequence ?? 0) + 1;
-        const number = formatInvoiceNumber(args.settings.numberFormat, year, month, sequence);
+        // Without a year placeholder the number must keep counting across years (RE-041 in 2027 after RE-040).
+        const yearly = numberRestartsYearly(args.settings.numberFormat);
+        const last = await tx.invoice.aggregate({
+          where: { bandId: args.bandId, sequence: { not: null }, ...(yearly ? { year } : {}) },
+          _max: { sequence: true },
+        });
+        let sequence = (last._max.sequence ?? 0) + 1;
+        let number = formatInvoiceNumber(args.settings.numberFormat, year, month, sequence);
+        // A changed format can produce numbers that already exist – skip ahead instead of failing forever.
+        for (let guard = 0; guard < 1000 && (await tx.invoice.count({ where: { bandId: args.bandId, number } })) > 0; guard += 1) {
+          sequence += 1;
+          number = formatInvoiceNumber(args.settings.numberFormat, year, month, sequence);
+        }
         const updated = await tx.invoice.updateMany({
           where: { id: args.invoiceId, status: "draft" },
           data: {

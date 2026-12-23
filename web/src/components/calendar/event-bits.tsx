@@ -48,15 +48,20 @@ export function SourceHint({ source }: { source: AvailabilitySource }) {
   return null;
 }
 
-/** Three-state RSVP toggle (Kann / Vielleicht / Kann nicht). Clicking the active state clears it. */
+/**
+ * Three-state RSVP toggle (Kann / Vielleicht / Kann nicht). Clicking the active state clears an explicit answer;
+ * a state only DERIVED from a calendar or a marked day (`derived`) is confirmed explicitly instead.
+ */
 export function RsvpButtons({
   value,
   onChange,
   size = "md",
   disabled,
+  derived = false,
 }: {
   value: AvailabilityStatus | null;
   onChange: (status: AvailabilityStatus | null) => void;
+  derived?: boolean;
   size?: "sm" | "md";
   disabled?: boolean;
 }) {
@@ -75,7 +80,7 @@ export function RsvpButtons({
             type="button"
             disabled={disabled}
             aria-pressed={active}
-            onClick={() => onChange(active ? null : option.status)}
+            onClick={() => onChange(active && !derived ? null : option.status)}
             className={cn(
               "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border font-medium transition-[background-color,border-color,color,transform] duration-200 active:scale-95 disabled:opacity-50 [&_svg]:size-3.5",
               size === "sm" ? "h-8 px-3 text-xs" : "h-9 px-3.5 text-[13px]",

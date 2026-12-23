@@ -66,6 +66,11 @@ export function describeActivity(entry: AuditEntry): { text: string; href: strin
     case "tour_updated": return { text: t(`hat die Tour „${title}“ bearbeitet`), href: str(p.url) };
     case "tour_deleted": return { text: t(`hat die Tour „${title}“ gelöscht`), href: null };
     case "merge_resolved": return { text: t(`hat einen Merge-Konflikt${title ? t(` in „${title}“`) : ""} gelöst`), href: null };
+    case "event_reminded": return { text: t("hat {0} Personen an „{1}“ erinnert", { 0: String(p.count ?? "?"), 1: title ?? "…" }), href: "/app/calendar" };
+    case "song_restored":
+    case "setlist_restored":
+    case "event_restored":
+    case "idea_restored": return { text: t("hat „{0}“ aus dem Papierkorb zurückgeholt", { 0: title ?? "…" }), href: null };
     default: return { text: t("hat etwas geändert"), href: null };
   }
 }

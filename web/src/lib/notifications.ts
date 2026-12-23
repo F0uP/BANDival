@@ -2,17 +2,20 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getAppBaseUrl, sendMail } from "@/lib/mailer";
 import { sendNtfy, sendWebPush } from "@/lib/push";
+import { signRsvpToken } from "@/lib/rsvp-token";
 import { translateFor } from "@/lib/i18n";
 import { DEFAULT_LOCALE, isLocale, type Locale, type Values } from "@/lib/i18n/core";
 
-export type NotificationKind = "invite" | "event" | "setlist" | "song";
+/** "reminder" = scheduled reminders and RSVP nudges – governed only by the "Erinnerungen" switch. */
+export type NotificationKind = "invite" | "event" | "setlist" | "song" | "reminder";
 export type Translate = (text: string, values?: Values) => string;
 
-const PREFERENCE_FLAG: Record<NotificationKind, "notifyInvites" | "notifyEvents" | "notifySetlists" | "notifySongs"> = {
+const PREFERENCE_FLAG: Record<NotificationKind, "notifyInvites" | "notifyEvents" | "notifySetlists" | "notifySongs" | "remindersEnabled"> = {
   invite: "notifyInvites",
   event: "notifyEvents",
   setlist: "notifySetlists",
   song: "notifySongs",
+  reminder: "remindersEnabled",
 };
 
 export function targetPath(payload: Record<string, unknown> | undefined): string {
@@ -34,6 +37,8 @@ type Message = {
   /** Alternative to title/body when the text needs locale-aware formatting (dates, labels). */
   render?: (t: Translate, locale: Locale) => { title: string; body: string };
   payload?: Record<string, unknown>;
+  /** Adds one-tap answer buttons (push, ntfy, e-mail) for this event. */
+  rsvp?: { eventId: string; startsAt: Date };
 };
 
 /** The language a user reads background messages in (stored when they pick a language). */
@@ -68,6 +73,8 @@ export async function deliver(userIds: string[], message: Message, options: { fo
   const inApp = users.filter((user) => wants(user.id) && (byUser.get(user.id)?.inAppEnabled ?? true));
   if (inApp.length > 0) {
     const source = textFor(message, DEFAULT_LOCALE);
+    // The Android app shows answer buttons until the event starts.
+    const payload = message.rsvp ? { ...message.payload, rsvpUntil: message.rsvp.startsAt.toISOString() } : message.payload;
     await prisma.notification.createMany({
       data: inApp.map((user) => ({
         userId: user.id,
@@ -75,7 +82,7 @@ export async function deliver(userIds: string[], message: Message, options: { fo
         type: message.type,
         title: source.title,
         body: source.body,
-        payload: (message.payload ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+        payload: (payload ?? Prisma.JsonNull) as Prisma.InputJsonValue,
       })),
     });
   }
@@ -92,19 +99,30 @@ export async function deliver(userIds: string[], message: Message, options: { fo
     const t = translatorFor(locale);
     const pushUsers = group.filter((user) => wants(user.id) && (byUser.get(user.id)?.pushEnabled ?? true));
     const push = { title: text.title, body: text.body, url, tag: message.type };
+    const answer = message.rsvp && message.rsvp.startsAt > new Date() ? message.rsvp : null;
+    const token = (userId: string) => signRsvpToken(answer!.eventId, userId, answer!.startsAt);
+    const pushFor = (userId: string) => (answer
+      ? { ...push, tag: `${message.type}:${answer.eventId}`, rsvp: { url: `/api/rsvp/${token(userId)}`, yes: t("Kann"), maybe: t("Vielleicht"), no: t("Kann nicht"), done: t("Antwort gespeichert") } }
+      : push);
     await Promise.all([
-      sendWebPush(pushUsers.map((user) => user.id), push).catch((error) => console.error("[push]", error)),
-      ...pushUsers.filter((user) => user.ntfyTopicUrl).map((user) => sendNtfy(user.ntfyTopicUrl!, push)),
+      // Answer links are personal – with them every person gets their own message.
+      ...(answer ? pushUsers.map((user) => [user.id]) : [pushUsers.map((user) => user.id)])
+        .map((ids) => sendWebPush(ids, ids[0] ? pushFor(ids[0]) : push).catch((error) => console.error("[push]", error))),
+      ...pushUsers.filter((user) => user.ntfyTopicUrl).map((user) => sendNtfy(user.ntfyTopicUrl!, pushFor(user.id))),
     ]);
 
     const emailUsers = group.filter((user) => wants(user.id) && (options.forceEmail || byUser.get(user.id)?.emailEnabled));
-    if (emailUsers.length > 0) {
-      await sendMail({
-        to: emailUsers.map((user) => user.email),
-        subject: text.title,
-        text: text.body,
-        action: { label: t("In Bandival öffnen"), url: `${getAppBaseUrl()}${url}` },
-      });
+    const action = { label: t("In Bandival öffnen"), url: `${getAppBaseUrl()}${url}` };
+    if (answer) {
+      for (const user of emailUsers) {
+        const link = `${getAppBaseUrl()}/rsvp/${token(user.id)}`;
+        await sendMail({
+          to: user.email, subject: text.title, text: text.body, action,
+          choices: [{ label: t("Kann"), url: `${link}?s=available` }, { label: t("Vielleicht"), url: `${link}?s=maybe` }, { label: t("Kann nicht"), url: `${link}?s=unavailable` }],
+        });
+      }
+    } else if (emailUsers.length > 0) {
+      await sendMail({ to: emailUsers.map((user) => user.email), subject: text.title, text: text.body, action });
     }
   }));
 }

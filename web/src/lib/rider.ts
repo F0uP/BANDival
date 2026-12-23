@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { z } from "zod";
-import { toWinAnsi } from "@/lib/setlist-pdf";
+import { toWinAnsi, toWinAnsiLines } from "@/lib/setlist-pdf";
 
 /** Technical rider + stage plot of a band (stored as JSON on the band). */
 export const STAGE_ITEM_KINDS = ["drums", "amp", "bass_amp", "keys", "mic", "monitor", "di", "person", "power", "riser", "other"] as const;
@@ -53,24 +53,23 @@ function text(page: PDFPage, value: string, x: number, y: number, font: PDFFont,
   page.drawText(output, { x, y, font, size, color });
 }
 
-function paragraph(page: PDFPage, value: string, x: number, y: number, font: PDFFont, size: number, maxWidth: number): number {
-  let cursor = y;
-  for (const raw of toWinAnsi(value).split("\n")) {
+/** Word-wraps text to lines that fit maxWidth (explicit line breaks are kept). */
+function wrapLines(value: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  const lines: string[] = [];
+  for (const raw of toWinAnsiLines(value)) {
     let line = "";
     for (const word of raw.split(/\s+/)) {
       const candidate = line ? `${line} ${word}` : word;
       if (font.widthOfTextAtSize(candidate, size) > maxWidth && line) {
-        page.drawText(line, { x, y: cursor, font, size, color: INK });
-        cursor -= size * 1.35;
+        lines.push(line);
         line = word;
       } else {
         line = candidate;
       }
     }
-    page.drawText(line, { x, y: cursor, font, size, color: INK });
-    cursor -= size * 1.35;
+    lines.push(line);
   }
-  return cursor;
+  return lines;
 }
 
 export async function renderRiderPdf(input: {
@@ -162,7 +161,12 @@ export async function renderRiderPdf(input: {
     ensureSpace(50);
     text(page, title, margin, y, bold, 13);
     y -= 17;
-    y = paragraph(page, body, margin, y, font, 10, width);
+    // Line by line with page breaks – long backline/hospitality texts used to run off the page.
+    for (const line of wrapLines(body, font, 10, width)) {
+      ensureSpace(14);
+      page.drawText(line, { x: margin, y, font, size: 10, color: INK });
+      y -= 13.5;
+    }
   }
 
   /* ---------- Page 2: stage plot ---------- */

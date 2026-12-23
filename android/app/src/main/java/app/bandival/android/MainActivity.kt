@@ -29,7 +29,7 @@ class MainActivity : FragmentActivity() {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        pendingTarget.value = intent?.getStringExtra(EXTRA_TARGET)
+        pendingTarget.value = safeTarget(intent?.getStringExtra(EXTRA_TARGET))
         setContent {
             BandivalTheme {
                 val locked by AppLock.locked.collectAsState()
@@ -53,7 +53,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra(EXTRA_TARGET)?.let { pendingTarget.value = it }
+        safeTarget(intent.getStringExtra(EXTRA_TARGET))?.let { pendingTarget.value = it }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -63,5 +63,17 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_TARGET = "target"
+
+        /**
+         * The activity is exported (launcher), so any app can send a "target" extra. Only relative in-app paths
+         * are accepted – never an absolute or protocol-relative URL that the embedded web view would load
+         * inside the trusted app frame (phishing).
+         */
+        fun safeTarget(value: String?): String? {
+            val path = value?.trim() ?: return null
+            if (!path.startsWith("/app") || path.startsWith("//") || path.contains("://") || path.contains('\\')) return null
+            if (path.any { it.isWhitespace() || it.code < 0x20 }) return null
+            return path.take(500)
+        }
     }
 }

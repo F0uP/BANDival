@@ -42,8 +42,10 @@ export async function PATCH(request: NextRequest, context: Context) {
   try {
     const session = await requireAuthUser(request);
     const bandId = parseUuid((await context.params).bandId, "Band-ID");
-    await requireBandMembership(session.userId, bandId, { allowGuest: true });
+    const role = await requireBandMembership(session.userId, bandId, { allowGuest: true });
     const payload = patchSchema.parse(await request.json());
+    // Guests only see their shared setlists – the weekly digest lists all band events and songs.
+    if (role === "guest") delete payload.digestEnabled;
 
     const preference = await prisma.notificationPreference.upsert({
       where: { userId_bandId: { userId: session.userId, bandId } },

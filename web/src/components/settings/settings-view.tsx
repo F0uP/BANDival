@@ -24,6 +24,8 @@ import { PulsePanel } from "@/components/live/pulse-panel";
 import { t, translatable } from "@/lib/i18n";
 import { LanguageSwitch } from "@/components/i18n/language-switch";
 import { LegalSettings } from "@/components/settings/legal-settings";
+import { ServerStatusCard } from "@/components/settings/server-status";
+import { SessionsCard } from "@/components/settings/sessions-card";
 
 type AndroidBridge = { changeServer?: () => void; getAppVersion?: () => string };
 
@@ -353,7 +355,7 @@ function DataSection() {
     if (!bandId) return;
     const ok = await confirm({
       title: t("Backup wiederherstellen?"),
-      description: t(`Alle aktuellen Songs, Setlists und Termine von ${band?.name} werden durch den Stand des Backups ersetzt.`),
+      description: t("Songs (mit Aufnahmen, Noten, Stimmen und Diskussionen), Setlists, Termine (mit Zusagen und Protokollen) und Aufgaben von {0} werden durch den Stand des Backups ersetzt. Bandkasse, Rechnungen, Touren und Ideen bleiben unverändert. Hochgeladene Dateien werden nicht gelöscht.", { 0: band?.name ?? "" }),
       confirmLabel: t("Wiederherstellen"),
       tone: "danger",
     });
@@ -361,9 +363,11 @@ function DataSection() {
     setImporting(true);
     try {
       const payload = JSON.parse(await file.text()) as unknown;
-      await api.post(`/api/bands/${bandId}/backup`, payload);
+      const result = await api.post<{ skipped?: Record<string, number> }>(`/api/bands/${bandId}/backup`, payload);
       await mutate(() => true);
-      toast.success(t("Backup wiederhergestellt."));
+      const skipped = Object.values(result.skipped ?? {}).reduce((sum, value) => sum + value, 0);
+      if (skipped > 0) toast.success(t("Backup wiederhergestellt – {0} ungültige Einträge wurden übersprungen.", { 0: skipped }));
+      else toast.success(t("Backup wiederhergestellt."));
     } catch (error) {
       toast.error(error instanceof SyntaxError ? t("Die Datei ist kein gültiges JSON.") : errorMessage(error));
     } finally {
@@ -373,7 +377,7 @@ function DataSection() {
 
   return (
     <Card>
-      <CardHeader title={t("Backup")} description={t("Songs, Setlists, Termine & Diskussionen als JSON. Audio-Dateien liegen im Upload-Volume des Servers.")} />
+      <CardHeader title={t("Backup")} description={t("Alle Banddaten als JSON (Songs, Noten, Setlists, Termine, Kasse, Rechnungen, Touren …). Audio-Dateien liegen im Upload-Volume des Servers.")} />
       <div className="flex flex-wrap gap-2">
         <Button icon={<Download />} onClick={() => window.open(`/api/bands/${bandId}/backup`, "_blank")}>{t("Backup jetzt herunterladen")}</Button>
         {can("backup.restore") ? (
@@ -441,6 +445,7 @@ function SecuritySection() {
       <CardHeader title={t("Sicherheit")} />
       <div className="mb-6 border-b border-border pb-6"><PasskeysCard /></div>
       <div className="mb-6 border-b border-border pb-6"><TwoFactorSettings /></div>
+      <div className="mb-6 border-b border-border pb-6"><SessionsCard /></div>
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <p className="text-sm font-medium">{hasPassword ? t("Passwort ändern") : t("Passwort festlegen (optional)")}</p>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -506,6 +511,7 @@ export function SettingsView() {
           <Section id="data"><DataSection /></Section>
           <Section id="security"><SecuritySection /></Section>
           <Section id="legal"><LegalSettings /></Section>
+          <ServerStatusCard />
         </div>
       </div>
     </>

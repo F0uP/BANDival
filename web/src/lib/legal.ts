@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { prisma } from "@/lib/prisma";
+import { isMailConfigured } from "@/lib/mailer";
 import { HttpError } from "@/lib/http";
 import { legalTemplate, type LegalSlug } from "@/lib/legal-templates";
 
@@ -17,6 +18,7 @@ export const MAX_LEGAL_LENGTH = 100_000;
 
 const contentKey = (slug: LegalSlug) => `legal.${slug}`;
 const BANNER_KEY = "legal.cookieBanner";
+const ADMIN_KEY = "instance.adminUserId";
 
 export type LegalContent = { slug: LegalSlug; content: string; custom: boolean; updatedAt: string | null };
 
@@ -50,7 +52,8 @@ export async function setCookieBanner(enabled: boolean): Promise<void> {
 /**
  * Instance administrators maintain instance-wide settings such as the legal pages.
  * INSTANCE_ADMIN_EMAILS (comma separated) decides; without it, the oldest account – usually
- * the person who set the instance up – is the administrator.
+ * the person who set the instance up – is the administrator. That account is remembered: if it is deleted,
+ * nobody inherits the role by accident (set INSTANCE_ADMIN_EMAILS then).
  */
 export async function isInstanceAdmin(userId: string): Promise<boolean> {
   const configured = (process.env.INSTANCE_ADMIN_EMAILS ?? "")
@@ -58,11 +61,17 @@ export async function isInstanceAdmin(userId: string): Promise<boolean> {
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean);
   if (configured.length > 0) {
-    const user = await prisma.appUser.findUnique({ where: { id: userId }, select: { email: true } });
-    return Boolean(user && configured.includes(user.email.toLowerCase()));
+    const user = await prisma.appUser.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
+    // With a mail server the address must be confirmed – otherwise whoever registers the admin address first
+    // (EMAIL_VERIFICATION=optional) would become instance admin.
+    return Boolean(user && configured.includes(user.email.toLowerCase()) && (user.emailVerifiedAt || !isMailConfigured()));
   }
+  const pinned = await prisma.appSetting.findUnique({ where: { key: ADMIN_KEY } });
+  if (pinned) return pinned.value === userId;
   const first = await prisma.appUser.findFirst({ orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } });
-  return first?.id === userId;
+  if (!first) return false;
+  const saved = await prisma.appSetting.upsert({ where: { key: ADMIN_KEY }, create: { key: ADMIN_KEY, value: first.id }, update: {} });
+  return saved.value === userId;
 }
 
 export async function requireInstanceAdmin(userId: string): Promise<void> {

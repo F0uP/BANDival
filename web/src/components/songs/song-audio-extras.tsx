@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { Check, Download, Headphones, Loader2, MessageSquarePlus, Pause, Play, Plus, Repeat, Trash2, Volume2, VolumeX } from "lucide-react";
 import { api, errorMessage, uploadWithProgress } from "@/lib/client/api";
@@ -51,35 +51,73 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
 
   const anySolo = Object.values(state).some((track) => track.solo);
   const trackState = (id: string): TrackState => state[id] ?? { volume: 0.9, muted: false, solo: false };
+  // iOS/iPadOS ignore HTMLMediaElement.volume – levels go through Web Audio gain nodes (created on first play,
+  // which is a user gesture as required by browsers).
+  const audioContext = useRef<AudioContext | null>(null);
+  const gains = useRef<Map<string, GainNode>>(new Map());
 
-  useEffect(() => {
+  const applyLevels = useCallback(() => {
     for (const stem of stems) {
       const audio = audioRefs.current.get(stem.id);
       if (!audio) continue;
       const track = state[stem.id] ?? { volume: 0.9, muted: false, solo: false };
       const audible = anySolo ? track.solo : !track.muted;
-      audio.volume = audible ? track.volume : 0;
+      const level = audible ? track.volume : 0;
+      const gain = gains.current.get(stem.id);
+      if (gain) {
+        gain.gain.value = level;
+        audio.volume = 1;
+      } else {
+        audio.volume = level;
+      }
     }
   }, [anySolo, state, stems]);
+
+  useEffect(() => applyLevels(), [applyLevels]);
+
+  const ensureGraph = () => {
+    const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Context) return;
+    audioContext.current ??= new Context();
+    const context = audioContext.current;
+    void context.resume?.();
+    for (const stem of stems) {
+      const audio = audioRefs.current.get(stem.id);
+      if (!audio || gains.current.has(stem.id)) continue;
+      try {
+        const gain = context.createGain();
+        context.createMediaElementSource(audio).connect(gain).connect(context.destination);
+        gains.current.set(stem.id, gain);
+      } catch {
+        // already connected or not supported – the element volume is used instead
+      }
+    }
+    applyLevels();
+  };
 
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
     const tick = () => {
       const elements = stems.map((stem) => audioRefs.current.get(stem.id)).filter((audio): audio is HTMLAudioElement => Boolean(audio));
-      const master = elements[0];
+      // The longest track leads – a short first track used to end playback (and the slider) too early.
+      const master = elements.reduce<HTMLAudioElement | undefined>((longest, audio) => (!longest || (audio.duration || 0) > (longest.duration || 0) ? audio : longest), undefined);
       if (master) {
         const now = master.currentTime;
         setPosition(now);
         if (loop.a !== null && loop.b !== null && now >= loop.b) {
           elements.forEach((audio) => (audio.currentTime = loop.a!));
         } else {
-          // Keep followers within ~40 ms of the first track.
-          for (const audio of elements.slice(1)) {
+          // Keep the others within ~40 ms of the master (shorter tracks simply end).
+          for (const audio of elements) {
+            if (audio === master || audio.ended || (audio.duration && now >= audio.duration)) continue;
             if (Math.abs(audio.currentTime - now) > 0.04) audio.currentTime = now;
           }
         }
-        if (master.ended) setPlaying(false);
+        if (master.ended) {
+          elements.forEach((audio) => audio.pause());
+          setPlaying(false);
+        }
       }
       raf = requestAnimationFrame(tick);
     };
@@ -87,7 +125,13 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
     return () => cancelAnimationFrame(raf);
   }, [loop, playing, stems]);
 
-  useEffect(() => () => audioRefs.current.forEach((audio) => audio.pause()), []);
+  useEffect(() => {
+    const elements = audioRefs.current;
+    return () => {
+      elements.forEach((audio) => audio.pause());
+      void audioContext.current?.close().catch(() => undefined);
+    };
+  }, []);
 
   const all = () => stems.map((stem) => audioRefs.current.get(stem.id)).filter((audio): audio is HTMLAudioElement => Boolean(audio));
 
@@ -98,14 +142,18 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
       setPlaying(false);
       return;
     }
+    ensureGraph();
     const start = elements[0]?.currentTime ?? 0;
     elements.forEach((audio) => (audio.currentTime = start));
-    try {
-      await Promise.all(elements.map((audio) => audio.play()));
-      setPlaying(true);
-    } catch {
+    const results = await Promise.allSettled(elements.map((audio) => audio.play()));
+    if (results.some((result) => result.status === "rejected")) {
+      // Never leave some tracks running without a way to stop them.
+      elements.forEach((audio) => audio.pause());
+      setPlaying(false);
       toast.error(t("Wiedergabe konnte nicht gestartet werden."));
+      return;
     }
+    setPlaying(true);
   };
 
   const seek = (seconds: number) => {
@@ -130,7 +178,7 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
   };
 
   const remove = async (stemId: string, label: string) => {
-    const ok = await confirm({ title: t(`Spur „${label}“ löschen?`), confirmLabel: t("Löschen"), tone: "danger" });
+    const ok = await confirm({ title: t("Spur „{0}“ löschen?", { 0: label }), confirmLabel: t("Löschen"), tone: "danger" });
     if (!ok) return;
     await api.delete(`/api/songs/${songId}/stems/${stemId}`).catch((error) => toast.error(errorMessage(error)));
     await mutate();
@@ -176,7 +224,7 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Repeat className="size-3.5 text-muted" />
-            <Button size="sm" variant={loop.a !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ ...current, a: position }))}>{t("A")} {loop.a !== null ? clock(loop.a) : t("setzen")}</Button>
+            <Button size="sm" variant={loop.a !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ a: position, b: current.b !== null && current.b > position ? current.b : null }))}>{t("A")} {loop.a !== null ? clock(loop.a) : t("setzen")}</Button>
             <Button size="sm" variant={loop.b !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ ...current, b: current.a !== null && position > current.a ? position : null }))}>{t("B")} {loop.b !== null ? clock(loop.b) : t("setzen")}</Button>
             {loop.a !== null || loop.b !== null ? <Button size="sm" variant="ghost" onClick={() => setLoop({ a: null, b: null })}>{t("Loop aus")}</Button> : null}
           </div>
@@ -230,7 +278,7 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
                     value={track.volume}
                     onChange={(event) => setState((current) => ({ ...current, [stem.id]: { ...track, volume: Number(event.target.value) } }))}
                     className="w-20 accent-[var(--accent)] sm:w-28"
-                    aria-label={t(`Lautstärke ${stem.label}`)}
+                    aria-label={t("Lautstärke {0}", { 0: stem.label })}
                   />
                   <a
                     href={`${stem.originalFileUrl ?? stem.fileUrl}?download=1`}
@@ -257,9 +305,18 @@ export function StemMixer({ songId, readOnly }: { songId: string; readOnly: bool
 
 /* ---------------- Timestamp comments ---------------- */
 
+/** Decoding needs ~10× the file size in memory – long rehearsal recordings would crash phones. */
+const MAX_WAVEFORM_BYTES = 40 * 1024 * 1024;
+
 async function computePeaks(url: string, buckets: number): Promise<number[]> {
   const response = await fetch(url, { credentials: "same-origin" });
+  const contentLength = Number(response.headers.get("content-length") ?? 0);
+  if (contentLength > MAX_WAVEFORM_BYTES) {
+    void response.body?.cancel();
+    return [];
+  }
   const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > MAX_WAVEFORM_BYTES) return [];
   const Ctor = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
   const context = new Ctor(1, 1, 44100);
   const audio = await context.decodeAudioData(buffer);

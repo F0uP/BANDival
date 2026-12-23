@@ -37,6 +37,16 @@ export function Dialog({ open, onClose, title, description, children, footer, si
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
+      // React focuses `autoFocus` fields while the dialog is still closed (display: none), which fails – the
+      // browser then focuses the first button (close). Move focus to the first form field instead.
+      requestAnimationFrame(() => {
+        // Not on touch devices: a focused field would pop up the on-screen keyboard over the bottom sheet.
+        if (!window.matchMedia?.("(pointer: fine)").matches) return;
+        const active = document.activeElement;
+        if (active && active !== dialog && !active.closest("[data-dialog-close]") && dialog.contains(active)) return;
+        const field = dialog.querySelector<HTMLElement>("[data-autofocus], input:not([type=hidden]):not([disabled]):not([type=checkbox]):not([type=radio]), textarea:not([disabled]), select:not([disabled])");
+        field?.focus();
+      });
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -86,6 +96,7 @@ export function Dialog({ open, onClose, title, description, children, footer, si
                   </div>
                   <button
                     type="button"
+                    data-dialog-close
                     onClick={onClose}
                     className="-mr-2 -mt-1 rounded-full p-2 text-muted transition-[background-color,color,transform] duration-200 hover:rotate-90 hover:bg-fg/[0.06] hover:text-fg"
                     aria-label={t("Schließen")}

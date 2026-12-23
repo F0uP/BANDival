@@ -8,6 +8,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     groups:
+      # Prisma CLI, client and adapter must always have the same version (also for majors).
+      prisma:
+        patterns: ["prisma", "@prisma/*"]
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
@@ -15,7 +18,7 @@ updates:
       # need the TS 6 API. Re-enable once typescript-eslint supports TS 7.
       - dependency-name: typescript
         versions: [">=7"]
-      # Types follow the Node.js runtime of the Docker image (node:22) – bump both together.
+      # Types follow the Node.js runtime of the Docker image (node:26) – bump both together.
       - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
   - package-ecosystem: gradle
@@ -26,6 +29,9 @@ updates:
       # Kotlin, the Compose compiler plugin and kotlinx libraries have to move together.
       kotlin:
         patterns: ["org.jetbrains.kotlin*", "org.jetbrains.kotlinx*"]
+      # Compose BOMs often need a newer compileSdk – separate, so they do not block the other AndroidX updates.
+      compose:
+        patterns: ["androidx.compose*"]
       androidx:
         patterns: ["androidx.*", "com.google.android.material*"]
   - package-ecosystem: github-actions
@@ -39,6 +45,11 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    ignore:
+      # Upgrade Node majors deliberately and only to LTS releases – together with setup-node (ci.yml), "engines"
+      # and @types/node. CI does not build the Dockerfile, a green check says nothing about it.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
   - package-ecosystem: docker
     directory: /services/stem-splitter
     schedule:

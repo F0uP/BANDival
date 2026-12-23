@@ -10,7 +10,7 @@ import { cn } from "@/lib/client/cn";
 import { formatRelative } from "@/lib/client/format";
 import { lcsMatches } from "@/lib/merge/diff3";
 import { splitLines } from "@/lib/merge/text";
-import type { DocConflict } from "@/lib/merge/document";
+import { sideOptionId, type DocConflict } from "@/lib/merge/document";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from "@/components/ui/display";
 import { Textarea } from "@/components/ui/form";
@@ -267,8 +267,7 @@ export function ConflictResolver({ conflictId }: { conflictId: string }) {
     for (const item of items) {
       const choice = option === "recommended"
         ? item.options.find((entry) => entry.recommended) ?? item.options[0]
-        : item.options.find((entry) => entry.id === option || (option === "ours" && entry.id === "keep") || (option === "theirs" && entry.id === "delete" && item.ours === "geändert"))
-          ?? item.options[option === "ours" ? 0 : 1] ?? item.options[0];
+        : item.options.find((entry) => entry.id === sideOptionId(item, option)) ?? item.options[0];
       next[item.id] = { option: choice.id };
     }
     setDecisions(next);

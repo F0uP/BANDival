@@ -86,6 +86,7 @@ export function LoginScreen() {
   const [config, setConfig] = useState<InstanceConfig>({ registrationMode: "open", mailConfigured: false });
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState("");
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
 
   useEffect(() => {
@@ -348,14 +349,26 @@ export function LoginScreen() {
                     value={code}
                     onChange={(event) => setCode(event.target.value)}
                     autoComplete="one-time-code"
-                    inputMode={code.includes("-") ? "text" : "numeric"}
+                    inputMode={useRecoveryCode || /[a-z-]/i.test(code) ? "text" : "numeric"}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     autoFocus
                     required
-                    placeholder="123456"
+                    placeholder={useRecoveryCode ? "abcde-fghjk" : "123456"}
                     className="text-center font-mono text-lg tracking-[0.3em]"
                   />
                 )}
               </Field>
+            ) : null}
+            {mode === "twofactor" ? (
+              <button
+                type="button"
+                className="text-xs font-medium text-muted underline-offset-2 hover:text-fg hover:underline"
+                onClick={() => { setUseRecoveryCode((value) => !value); setCode(""); }}
+              >
+                {useRecoveryCode ? t("Code aus der Authenticator-App eingeben") : t("Wiederherstellungscode verwenden")}
+              </button>
             ) : null}
 
             {mode === "register" ? (

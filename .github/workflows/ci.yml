@@ -2,8 +2,13 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: ["android/**", "docs/**", "**/*.md"]
   push:
     branches: [main]
+    paths-ignore: ["android/**", "docs/**", "**/*.md"]
+  schedule:
+    # Weekly audit of main – new advisories show up even without commits.
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -14,6 +19,27 @@ permissions:
   contents: read
 
 jobs:
+  audit:
+    name: Web · dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      # Separate job: a new advisory must not hide lint/build/e2e results. The image is only published when the
+      # whole CI workflow (including this job) is green – see release-image.yml.
+      - name: Dependency audit (fails on critical vulnerabilities)
+        run: npm audit --omit=dev --audit-level=critical
+
   web:
     name: Web · lint, typecheck, migrations, build, e2e
     runs-on: ubuntu-latest
@@ -50,15 +76,12 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-
-      - name: Dependency audit (fails on critical vulnerabilities)
-        run: npm audit --omit=dev --audit-level=critical
 
       - name: Prisma generate & validate
         run: |

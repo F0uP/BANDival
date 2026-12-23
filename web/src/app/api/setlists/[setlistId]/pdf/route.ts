@@ -49,9 +49,11 @@ export async function GET(request: NextRequest, context: Context) {
         position: index + 1,
         title: item.song.title,
         keySignature: item.customKeySignature ?? item.song.keySignature,
-        tempoBpm: item.song.tempoBpm ? Number(item.song.tempoBpm) : null,
+        tempoBpm: Number(item.customTempoBpm ?? item.song.tempoBpm) || null,
         durationSeconds: item.customDurationSeconds ?? item.song.durationSeconds,
         transitionNotes: item.transitionNotes,
+        sectionLabel: item.sectionLabel,
+        breakAfterMinutes: index < setlist.items.length - 1 ? item.breakAfterMinutes : null,
       })),
     });
 

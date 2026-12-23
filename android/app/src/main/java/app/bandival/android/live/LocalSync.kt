@@ -37,6 +37,8 @@ class LocalSync(context: Context, private val session: Int, private val deviceNa
         val songId: String? = null,
         val metronome: LiveMetronomeState? = null,
         val message: String? = null,
+        /** The sender leads the song changes – also without a running click (metronome = null). */
+        val songs: Boolean = false,
         val seq: Long = 0,
         val t0: Long = 0,
         val t1: Double = 0.0,
@@ -144,8 +146,8 @@ class LocalSync(context: Context, private val session: Int, private val deviceNa
         }
     }
 
-    fun lead(setlistId: String, generation: Int, index: Int, songId: String?, metronome: LiveMetronomeState?, message: String?) {
-        val packet = Packet(type = "state", session = session, generation = generation, setlistId = setlistId, leader = deviceName, index = index, songId = songId, metronome = metronome, message = message, seq = ++seq)
+    fun lead(setlistId: String, generation: Int, index: Int, songId: String?, metronome: LiveMetronomeState?, message: String?, songs: Boolean) {
+        val packet = Packet(type = "state", session = session, generation = generation, setlistId = setlistId, leader = deviceName, index = index, songId = songId, metronome = metronome, message = message, songs = songs, seq = ++seq)
         leading = packet
         scope?.launch { broadcast(packet) }
     }

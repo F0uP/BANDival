@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,8 +109,10 @@ import app.bandival.android.live.Metronome
 import app.bandival.android.live.MetronomeConfig
 import app.bandival.android.live.PhoneHaptics
 import app.bandival.android.live.PulseBle
+import app.bandival.android.live.SongLead
 import app.bandival.android.live.StageLink
 import app.bandival.android.music.meterFor
+import app.bandival.android.music.semitonesBetween
 import app.bandival.android.music.transposeRoot
 import app.bandival.android.ui.AppScope
 import app.bandival.android.ui.components.ChordSheetView
@@ -182,6 +185,9 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
     val remote by link.remote.collectAsState()
     val leading by link.isLeading.collectAsState()
     val radioError by link.radioError.collectAsState()
+    val songTarget by link.songTarget.collectAsState()
+    val songLead by link.songLead.collectAsState()
+    val stageMessage by link.message.collectAsState()
 
     var fontSize by remember { mutableIntStateOf(prefs.int("fontSize", 22)) }
     var sound by remember { mutableStateOf(prefs.bool("sound", true)) }
@@ -289,7 +295,7 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
     val currentSong = rememberResource(repository, current?.let { "/api/songs/${it.song.id}" }, SongResponse.serializer())
     val currentParts = rememberResource(repository, current?.let { "/api/songs/${it.song.id}/parts" }, SongPartsResponse.serializer())
 
-    fun bpmFor(item: SetlistItem?): Int = item?.let { bpmBySong[it.song.id] ?: it.song.tempoBpm.asBpm() } ?: 0
+    fun bpmFor(item: SetlistItem?): Int = item?.let { bpmBySong[it.song.id] ?: it.customTempoBpm.asBpm() ?: it.song.tempoBpm.asBpm() } ?: 0
     fun configFor(item: SetlistItem?): MetronomeConfig {
         val meter = meterFor(item?.song?.timeSignature)
         return MetronomeConfig(
@@ -330,6 +336,25 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
         coroutines.launch { pager.animateScrollToPage(target.coerceIn(0, items.lastIndex)) }
     }
 
+    // Songs of the leading device – with or without a running click. Only real changes arrive here, so a follower
+    // may look ahead and is moved again when the leader opens the next song.
+    var followTarget by remember { mutableStateOf<Int?>(null) }
+    var handledTarget by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(songTarget, items.isEmpty(), followSongs) {
+        val target = songTarget ?: return@LaunchedEffect
+        if (items.isEmpty() || target.seq == handledTarget) return@LaunchedEffect
+        handledTarget = target.seq
+        val page = target.songId?.let { id -> items.indexOfFirst { it.song.id == id } }?.takeIf { it >= 0 } ?: target.index
+        if (!followSongs || page !in items.indices || page == pager.currentPage) return@LaunchedEffect
+        followTarget = page
+        try {
+            pager.animateScrollToPage(page)
+        } finally {
+            // Interrupted by a finger on the screen: the next page change is the musician's own again.
+            if (pager.currentPage != page) followTarget = null
+        }
+    }
+
     // Page changes: the leader's metronome follows the song (auto-start) and followers get the new song.
     var lastPage by remember { mutableIntStateOf(-1) }
     LaunchedEffect(pager.currentPage, items.size) {
@@ -337,14 +362,19 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
         val first = lastPage == -1
         lastPage = pager.currentPage
         if (first) return@LaunchedEffect
+        // Moved by the leader (including the pages scrolled past on the way) – not a decision of this phone.
+        followTarget?.let { target ->
+            if (pager.currentPage == target) followTarget = null
+            return@LaunchedEffect
+        }
         val item = items.getOrNull(pager.currentPage)
         if (followingKey != null) return@LaunchedEffect // a follower only looks around; the click keeps running
-        if (leading) {
-            if (autoStart && bpmFor(item) > 0) startLeading(item) else link.leaderSong(pager.currentPage, item?.song?.id)
-        } else if (autoStart && bpmFor(item) > 0 && metronome.isRunning.not()) {
+        if (autoStart && bpmFor(item) > 0 && (leading || !metronome.isRunning)) {
             startLeading(item)
-        } else if (metronome.isRunning) {
-            stopClick()
+        } else {
+            if (!leading && metronome.isRunning) stopClick()
+            // Without a click the first phone that changes the song leads; the others only look ahead.
+            if (leading || !link.othersLeadSongs()) link.songChanged(pager.currentPage, item?.song?.id)
         }
     }
 
@@ -365,14 +395,19 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
         if (followingKey != click.key || runningBpm != click.bpm || !metronome.isRunning) {
             val config = MetronomeConfig(click.bpm, click.beatsPerBar, click.beatUnit, 1, click.countInBars, effectiveSound())
             metronome.start(config, click.gridStartLocalMs)
-            pulse.start(config, maxOf(System.currentTimeMillis(), click.gridStartLocalMs), items.getOrNull(click.songIndex ?: -1)?.song?.title, hapticSettings)
+            // A wearable joining a running grid starts on the next downbeat without a second count-in.
+            val now = System.currentTimeMillis()
+            val periodMs = 60_000.0 / click.bpm
+            if (click.gridStartLocalMs < now && click.beatsPerBar > 0) {
+                val bars = kotlin.math.ceil((now - click.gridStartLocalMs) / periodMs / click.beatsPerBar)
+                val nextDownbeat = click.gridStartLocalMs + (bars * click.beatsPerBar * periodMs).toLong()
+                pulse.start(config.copy(countInBars = 0), nextDownbeat, items.getOrNull(click.songIndex ?: -1)?.song?.title, hapticSettings)
+            } else {
+                pulse.start(config, click.gridStartLocalMs, items.getOrNull(click.songIndex ?: -1)?.song?.title, hapticSettings)
+            }
             followingKey = click.key
         } else if (abs(metronome.gridStartEpochMs - click.gridStartLocalMs) > 3) {
             metronome.align(click.gridStartLocalMs)
-        }
-        val song = click.songId?.let { id -> items.indexOfFirst { it.song.id == id } }?.takeIf { it >= 0 } ?: click.songIndex
-        if (followSongs && click.sameSetlist && song != null && song in items.indices && song != pager.currentPage) {
-            pager.animateScrollToPage(song)
         }
     }
 
@@ -409,8 +444,9 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
         }
     }
 
-    DisposableEffect(items.size, volumeKeys, pedalPages) {
-        KeyBus.handler = handler@{ event ->
+    // Always the latest handler: toggleClick()/tap() read the current song – a handler captured once would keep
+    // using the song that was current when the effect ran.
+    val onKey: (KeyEvent) -> Boolean = handler@{ event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@handler false
             val forward = event.keyCode in setOf(KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN) ||
                 (volumeKeys && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
@@ -432,7 +468,10 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
                 KeyEvent.KEYCODE_T -> { tap(); true }
                 else -> false
             }
-        }
+    }
+    val keyHandler by rememberUpdatedState(onKey)
+    DisposableEffect(Unit) {
+        KeyBus.handler = { event -> keyHandler(event) }
         onDispose { KeyBus.handler = null }
     }
 
@@ -455,6 +494,8 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
         remote != null && !autoFollow -> "${remote!!.leaderName} gibt einen Click vor (Mitlaufen ist aus)"
         !radioReady -> "Bühnen-Funk startet …"
         radioError != null -> radioError!!
+        songLead is SongLead.Own -> "Du blätterst für alle – wer Start drückt, gibt den Takt vor."
+        songLead is SongLead.Other -> (songLead as SongLead.Other).name.let { if (it.isBlank()) "Blättert mit dem Bühnen-Funk mit" else "Blättert mit $it mit" } + if (followSongs) "" else " (ist aus)"
         else -> "Bühnen-Funk bereit – wer Start drückt, gibt den Takt vor."
     }
 
@@ -539,13 +580,13 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
                     }) { Icon(Icons.Outlined.Vibration, "Vibration", tint = if (vibrate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Outlined.Sensors, null, Modifier.size(14.dp), tint = if (leading || followingKey != null) Success else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Outlined.Sensors, null, Modifier.size(14.dp), tint = if (leading || followingKey != null || songLead != SongLead.Nobody) Success else MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(stageStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (offlineReady > 0) Icon(Icons.Outlined.CloudDone, "Offline verfügbar", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (!remote?.message.isNullOrBlank()) {
+                if (!stageMessage.isNullOrBlank()) {
                     Text(
-                        remote?.message.orEmpty(),
+                        stageMessage.orEmpty(),
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp).background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 16.dp, vertical = 6.dp),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -557,6 +598,7 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
                     val detail = if (isCurrent) currentSong.data?.song else null
                     val parts = if (isCurrent) currentParts.data?.parts.orEmpty() else emptyList()
                     val transpose = transposeBySong[item.song.id] ?: 0
+                    val gigShift = if (item.customKeySignature.isNullOrBlank()) 0 else semitonesBetween(item.song.keySignature, item.customKeySignature)
                     val scrollState = pageScroll.getOrPut(page) { ScrollState(0) }
                     Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 12.dp)) {
                         val rehearsalNote = notes.data?.notes?.firstOrNull { it.songId == item.song.id }?.note
@@ -581,7 +623,8 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
                         when {
                             !isCurrent && detail == null -> Text(item.song.title, style = MaterialTheme.typography.headlineMedium)
                             part != null && part.kind == "tab" -> Text(part.content, fontFamily = FontFamily.Monospace, fontSize = (fontSize - 6).coerceAtLeast(10).sp)
-                            chords.isNotBlank() -> ChordSheetView(chords, transpose, fontSize, showChords = showChords)
+                            // Gig version: a key set for this setlist entry transposes the chords automatically.
+                            chords.isNotBlank() -> ChordSheetView(chords, transpose + gigShift, fontSize, showChords = showChords)
                             lyrics.isNotBlank() -> LyricsView(lyrics, fontSize)
                             currentSong.loading -> Text("Lädt …", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -596,7 +639,7 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
                                 Column(Modifier.padding(16.dp)) {
                                     Text("ALS NÄCHSTES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(upNext.song.title, style = MaterialTheme.typography.headlineSmall)
-                                    Text(listOfNotNull(upNext.key, bpmFor(upNext).takeIf { it > 0 }?.let { "$it BPM" }, upNext.durationSeconds.takeIf { it > 0 }?.let { formatDuration(it) }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(listOfNotNull(upNext.key, bpmFor(upNext).takeIf { it > 0 }?.let { "$it BPM" }, upNext.durationSeconds.takeIf { it > 0 }?.let { formatDuration(it) }, item.breakAfterMinutes?.let { "Pause $it Min." }, upNext.sectionLabel).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (!upNext.transitionNotes.isNullOrBlank()) Text("→ ${upNext.transitionNotes}", color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -707,7 +750,7 @@ fun LiveScreen(scope: AppScope, setlistId: String) = BandivalTheme(dark = true) 
 
                 Text("Bühnen-Funk", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                 Text(
-                    "Ohne WLAN, Internet oder Koppeln: Wer Start drückt, gibt den Takt vor – alle anderen Handys im Live-Modus laufen automatisch per Bluetooth mit. Sind die Handys im selben WLAN, wird es noch genauer.",
+                    "Ohne WLAN, Internet oder Koppeln: Wer Start drückt, gibt den Takt vor – alle anderen Handys im Live-Modus laufen automatisch per Bluetooth mit. Songwechsel gelten auch ohne Click für alle: Wer zuerst blättert, führt – die anderen können vorausschauen. Sind die Handys im selben WLAN, wird es noch genauer.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

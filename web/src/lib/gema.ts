@@ -86,7 +86,9 @@ export function formatClock(seconds: number | null): string {
 /** Semicolon separated with BOM – opens correctly in German Excel and LibreOffice. */
 export function gemaCsv(list: GemaList): string {
   const cell = (value: string | number) => {
-    const text = String(value);
+    let text = String(value);
+    // Formula injection: texts starting with = + - @ (or tab/CR) would be executed by Excel/LibreOffice.
+    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
     return /[;"\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   const lines = [

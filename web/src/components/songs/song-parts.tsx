@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api, errorMessage } from "@/lib/client/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/client/drafts";
 import { saveDoc, useSaveFeedback } from "@/lib/client/sync";
 import { useSongParts } from "@/lib/client/hooks";
 import type { SongPart } from "@/lib/client/types";
@@ -30,14 +31,40 @@ export function PartView({ part, transpose, fontSize }: { part: SongPart; transp
   );
 }
 
+type PartDraft = { instrument: string; kind: SongPart["kind"]; content: string };
+
 export function PartEditor({ songId, part, open, onClose, onSaved }: { songId: string; part: SongPart | null; open: boolean; onClose: () => void; onSaved: (part: SongPart) => void }) {
-  const [instrument, setInstrument] = useState(part?.instrument ?? "");
-  const [kind, setKind] = useState<SongPart["kind"]>(part?.kind ?? "tab");
-  const [content, setContent] = useState(part?.content ?? "");
+  const [initial] = useState<PartDraft>(() => ({ instrument: part?.instrument ?? "", kind: part?.kind ?? "tab", content: part?.content ?? "" }));
+  const draftName = `part:${songId}:${part?.id ?? "new"}`;
+  const [restored, setRestored] = useState(() => {
+    const draft = readDraft<PartDraft>(draftName);
+    return draft && draft.content !== initial.content ? draft : null;
+  });
+  const [instrument, setInstrument] = useState(restored?.instrument ?? initial.instrument);
+  const [kind, setKind] = useState<SongPart["kind"]>(restored?.kind ?? initial.kind);
+  const [content, setContent] = useState(restored?.content ?? initial.content);
+  const dirty = content !== initial.content;
+  const savedRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [baseRevision] = useState(part?.revision ?? null);
   const toast = useToast();
   const feedback = useSaveFeedback();
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (savedRef.current) return;
+      if (dirty) writeDraft<PartDraft>(draftName, { instrument, kind, content });
+      else clearDraft(draftName);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [content, dirty, draftName, instrument, kind]);
+
+  // Esc or a click outside must not silently throw away typed text.
+  const requestClose = useCallback(() => {
+    if (dirty && !window.confirm(t("Ungespeicherte Änderungen verwerfen?"))) return;
+    clearDraft(draftName);
+    onClose();
+  }, [dirty, draftName, onClose]);
 
   const save = async () => {
     setSaving(true);
@@ -50,6 +77,8 @@ export function PartEditor({ songId, part, open, onClose, onSaved }: { songId: s
         title: t("Stimme {instrument}", { instrument: instrument.trim() }),
       });
       feedback(result);
+      savedRef.current = true;
+      clearDraft(draftName);
       if (result.data?.part) onSaved(result.data.part);
       onClose();
     } catch (error) {
@@ -60,8 +89,20 @@ export function PartEditor({ songId, part, open, onClose, onSaved }: { songId: s
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title={part ? t("Stimme: {instrument}", { instrument: part.instrument }) : t("Neue Stimme")} size="lg">
+    <Dialog open={open} onClose={requestClose} title={part ? t("Stimme: {instrument}", { instrument: part.instrument }) : t("Neue Stimme")} size="lg">
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        {restored ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft px-3 py-2 text-xs">
+            <span>{t("Ungespeicherter Entwurf von {0} wiederhergestellt.", { 0: new Date(restored.savedAt).toLocaleString() })}</span>
+            <button
+              type="button"
+              className="font-medium underline-offset-2 hover:underline"
+              onClick={() => { setInstrument(initial.instrument); setKind(initial.kind); setContent(initial.content); setRestored(null); clearDraft(draftName); }}
+            >
+              {t("Entwurf verwerfen")}
+            </button>
+          </div>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t("Instrument")}>
             {(id) => (
@@ -94,7 +135,7 @@ export function PartEditor({ songId, part, open, onClose, onSaved }: { songId: s
           )}
         </Field>
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={onClose}>{t("Abbrechen")}</Button>
+          <Button type="button" variant="ghost" onClick={requestClose}>{t("Abbrechen")}</Button>
           <Button type="submit" variant="primary" loading={saving} disabled={!instrument.trim()}>{t("Speichern")}</Button>
         </div>
       </form>
@@ -108,7 +149,7 @@ export function PartActions({ songId, part, onChanged, onCreate }: { songId: str
   const toast = useToast();
   const remove = async () => {
     if (!part) return;
-    const ok = await confirm({ title: t(`Stimme „${part.instrument}“ löschen?`), confirmLabel: t("Löschen"), tone: "danger" });
+    const ok = await confirm({ title: t("Stimme „{0}“ löschen?", { 0: part.instrument }), confirmLabel: t("Löschen"), tone: "danger" });
     if (!ok) return;
     try {
       await api.delete(`/api/songs/${songId}/parts/${part.id}`);

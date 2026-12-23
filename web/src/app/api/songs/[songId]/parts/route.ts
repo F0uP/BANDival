@@ -25,10 +25,12 @@ export async function GET(request: NextRequest, context: Context) {
     const session = await requireAuthUser(request);
     const songId = parseUuid((await context.params).songId, "Song-ID");
     await assertSongAccess(session.userId, songId, { allowGuest: true });
+    // Revision first, content second: a save in between is then merged instead of silently overwritten.
+    const ids = await prisma.songPart.findMany({ where: { songId }, select: { id: true } });
+    const revisions = new Map<string, number>();
+    for (const { id } of ids) revisions.set(id, await currentRevision("part", id));
     const parts = await prisma.songPart.findMany({ where: { songId }, orderBy: { instrument: "asc" }, select });
-    const withRevision = [];
-    for (const part of parts) withRevision.push({ ...part, revision: await currentRevision("part", part.id) });
-    return NextResponse.json({ parts: withRevision });
+    return NextResponse.json({ parts: parts.map((part) => ({ ...part, revision: revisions.get(part.id) ?? null })) });
   } catch (error) {
     return errorResponse(error);
   }

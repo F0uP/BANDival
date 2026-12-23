@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:22-bookworm-slim AS deps
+FROM node:26-bookworm-slim AS deps
 WORKDIR /app
 RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
@@ -13,7 +13,7 @@ COPY . .
 RUN npx prisma generate
 RUN npm run build && npx prisma --version > /dev/null
 
-FROM node:22-bookworm-slim AS runner
+FROM node:26-bookworm-slim AS runner
 WORKDIR /app
 
 ARG BANDIVAL_VERSION=dev
@@ -36,8 +36,9 @@ COPY --from=builder --chown=app:nodejs /app/prisma.config.ts ./prisma.config.ts
 COPY --from=builder --chown=app:nodejs /app/scripts ./scripts
 COPY --from=builder --chown=app:nodejs /app/next.config.ts ./next.config.ts
 
-RUN mkdir -p /app/public/uploads /app/public/exports /app/backups /app/.next/cache \
-  && chown -R app:nodejs /app/public/uploads /app/public/exports /app/backups /app/.next/cache
+# Uploads live outside of public/ – Next.js serves public/ statically, bypassing the permission checks.
+RUN mkdir -p /app/data/uploads /app/backups /app/.next/cache \
+  && chown -R app:nodejs /app/data /app/backups /app/.next/cache
 
 USER app
 EXPOSE 3000

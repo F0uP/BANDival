@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { AuthError, hashInviteToken, requireAuthUser, requireBandAction, writeAuditLog } from "@/lib/auth";
 import { parseUuid } from "@/lib/api";
 import { errorResponse } from "@/lib/http";
-import { sendInviteEmail } from "@/lib/invite-mail";
+import { buildInviteLink, sendInviteEmail } from "@/lib/invite-mail";
 
 const patchSchema = z.object({
   expiresInDays: z.number().int().min(1).max(90),
@@ -13,7 +13,7 @@ const patchSchema = z.object({
 
 type Context = { params: Promise<{ bandId: string; inviteId: string }> };
 
-const inviteSelect = { id: true, email: true, expiresAt: true, acceptedAt: true, revokedAt: true, createdAt: true } as const;
+const inviteSelect = { id: true, email: true, role: true, expiresAt: true, acceptedAt: true, revokedAt: true, createdAt: true } as const;
 
 async function resolve(context: Context) {
   const params = await context.params;
@@ -99,7 +99,7 @@ export async function POST(request: NextRequest, context: Context) {
     const [invite, band] = await Promise.all([
       prisma.bandInvite.findFirst({
         where: { id: inviteId, bandId, revokedAt: null },
-        select: { id: true, email: true, acceptedAt: true, expiresAt: true },
+        select: { id: true, email: true, acceptedAt: true, expiresAt: true, role: true, guestSetlistIds: true },
       }),
       prisma.band.findUnique({ where: { id: bandId }, select: { name: true } }),
     ]);
@@ -117,7 +117,16 @@ export async function POST(request: NextRequest, context: Context) {
     const replacement = await prisma.$transaction(async (tx) => {
       await tx.bandInvite.update({ where: { id: invite.id }, data: { revokedAt: new Date() } });
       return tx.bandInvite.create({
-        data: { bandId, email: invite.email, tokenHash: hashInviteToken(token), invitedByUserId: session.userId, expiresAt },
+        // Role and guest setlists must carry over – otherwise a guest invite silently becomes a member invite.
+        data: {
+          bandId,
+          email: invite.email,
+          role: invite.role,
+          guestSetlistIds: invite.guestSetlistIds,
+          tokenHash: hashInviteToken(token),
+          invitedByUserId: session.userId,
+          expiresAt,
+        },
         select: inviteSelect,
       });
     });
@@ -131,7 +140,11 @@ export async function POST(request: NextRequest, context: Context) {
       payload: { email: replacement.email, previousInviteId: invite.id },
     });
 
-    const mail = await sendInviteEmail({ recipientEmail: replacement.email, bandName: band.name, invite: { expiresAt }, token });
+    // "Copy link" only needs a fresh link – it must not send the invitation mail again.
+    const sendMail = request.nextUrl.searchParams.get("send") !== "0";
+    const mail = sendMail
+      ? await sendInviteEmail({ recipientEmail: replacement.email, bandName: band.name, invite: { expiresAt }, token })
+      : { link: buildInviteLink(token), sent: false };
 
     return NextResponse.json({ invite: replacement, inviteToken: token, inviteLink: mail.link, emailSent: mail.sent });
   } catch (error) {

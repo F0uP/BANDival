@@ -35,7 +35,7 @@ export async function POST(request: NextRequest, context: Context) {
     if (!(file instanceof File) || !/^image\/(png|jpeg)$/.test(file.type)) throw new HttpError("Bitte ein Logo als PNG oder JPG hochladen.", 400);
     const band = await prisma.band.findUniqueOrThrow({ where: { id: bandId }, select: { name: true, invoiceSettings: true } });
     const settings = parseInvoiceSettings(band.invoiceSettings, band.name);
-    const logoUrl = await saveUpload(file, "bands", bandId, { maxBytes: MAX_IMAGE_BYTES, fallbackExtension: file.type === "image/png" ? ".png" : ".jpg" });
+    const logoUrl = await saveUpload(file, "bands", bandId, { maxBytes: MAX_IMAGE_BYTES, image: [".png", ".jpg"] });
     await prisma.band.update({ where: { id: bandId }, data: { invoiceSettings: { ...settings, logoUrl } as unknown as Prisma.InputJsonValue } });
     await deleteUpload(settings.logoUrl);
     return NextResponse.json({ logoUrl });

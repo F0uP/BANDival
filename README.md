@@ -143,6 +143,9 @@ Im Browser, als installierbare PWA und als native Android-App – mit einem Live
 
 #### Setlists & Live-Modus
 - Drag & Drop (Maus, Touch, Tastatur), laufende Startzeit je Song, Gesamtdauer
+- **Gig-Version** pro Setlist: andere Tonart, anderes Tempo oder andere Dauer – der Live-Modus transponiert die Akkorde automatisch
+- **Abschnitte & Pausen** (Set 1 / Pause / Set 2 / Zugabe) in Setlist, PDF, Live-Modus und Click-Track
+- **Alles anhören**: die Aufnahmen eines Sets als Übungs-Playlist, auch über Sperrbildschirm und Kopfhörer steuerbar
 - Übergangsnotizen, „Passt gut danach“-Vorschläge (Tempo, Tonart, Bühnenreife)
 - Besetzung & Packliste, Probenmodus mit Timer und Notizen je Song
 - **Live-Modus**:
@@ -155,14 +158,18 @@ Im Browser, als installierbare PWA und als native Android-App – mit einem Live
   - im selben WLAN zusätzlich per UDP mit NTP-artigem Uhrenabgleich
   - im Browser über den Bandival-Server
   - Die Audio-Latenz jedes Geräts wird automatisch ausgeglichen.
-- Ganze Setlists werden für offline vorgeladen; PDF-Export für die Bühne
+- Setlists für Termine der nächsten 72 Stunden werden automatisch für offline vorgeladen; nach Absturz oder Neuladen geht es beim selben Song weiter
+- PDF-Export für die Bühne
 - **Gäste/Aushilfen**: sehen nur freigegebene Setlists mit Lead Sheets, Noten und Aufnahmen
 
 #### Kalender, Proben & Gigs
 - Proben, Gigs, Meetings – inkl. Serien, Ort mit Kartenlink, verknüpfter Setlist, Status
-- Zu-/Absagen pro Termin, Übersicht „Wer kann?“, Urlaub/Abwesenheit für mehrere Tage
+- Zu-/Absagen pro Termin mit Notiz („komme später“), Übersicht „Wer kann?“, Urlaub/Abwesenheit für mehrere Tage
+- **Zusagen mit einem Tipp** direkt aus Push-Nachricht, ntfy oder E-Mail – ohne Anmeldung, über einen persönlichen signierten Link
+- „Fehlende erinnern“ per Knopfdruck; Owner und Admins erfahren sofort, wenn jemand bei einem Gig ausfällt
+- **Adressbuch** für Locations, Veranstalter und Agenturen – füllt Termin, Gig und Rechnung aus
 - **Kalender-Sync**: Google-, iCloud- oder Outlook-Kalender per geheimer iCal-Adresse verbinden (oder `.ics` hochladen) – belegte Zeiten blocken automatisch. Andere sehen nur „belegt“, keine Details.
-- **Band-Kalender abonnieren**: persönlicher Abo-Link für Google/Apple/Outlook
+- **Band-Kalender abonnieren**: persönlicher Abo-Link für Google/Apple/Outlook – mit Load-in, Soundcheck, Kontakt und Setlist im Termin
 - **Terminfinder**: schlägt Tage vor, an denen die meisten können
 - **Probe**: Protokoll mit Anwesenheit, gespielten Songs und Bewertung; **Probenplaner** schlägt vor, was geübt werden sollte (nächster Gig, holprige Songs, lange nicht gespielt, offene Aufgaben)
 - **Gig**: Veranstalter, Gage & Zahlungsstatus, Load-in/Soundcheck/Einlass, **Tech-Rider mit Stage-Plot als PDF**
@@ -179,6 +186,9 @@ Im Browser, als installierbare PWA und als native Android-App – mit einem Live
 - Benachrichtigungen in der App, per **Web Push**, **ntfy** (auch ohne Google-Dienste) und E-Mail – pro Kategorie einstellbar und in der Sprache der jeweiligen Person
 - Oberfläche auf **Deutsch und Englisch**; Impressum, Datenschutzerklärung, AGB und Cookie-Hinweis mit deutschen Vorlagen, von der Instanz-Administration bearbeitbar
 - Anmeldung mit **Passkeys** (Fingerabdruck, Gesicht, Geräte-PIN), Passwort oder **Zwei-Faktor-Anmeldung** (TOTP + Wiederherstellungscodes); E-Mail-Bestätigung, Registrierungsmodus (offen / nur Einladung / geschlossen)
+- **„Braucht deine Aufmerksamkeit“** auf der Übersicht: fehlende Zusagen, Gigs ohne Setlist, überfällige Rechnungen, offene Gagen
+- **Papierkorb**: gelöschte Songs, Setlists, Termine und Ideen 30 Tage lang vollständig wiederherstellen
+- Angemeldete Geräte einsehen und einzeln abmelden; **Server-Status** mit Selbsttest und Testmail für die Instanz-Administration
 - **Automatische nächtliche Backups**, Backup & Restore, Aktivitätsverlauf, Hell/Dunkel-Modus, Befehlspalette (`⌘K` / `Strg+K`)
 
 #### Optional: KI
@@ -210,12 +220,12 @@ Für einen Server ohne Git-Checkout gibt es ein schlankes Paket unter [`deploy/`
 | Variable | Bedeutung |
 | --- | --- |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | Datenbankzugang |
-| `AUTH_SECRET` | Geheimer Schlüssel für Sitzungen, Einladungen und Kalender-Links (≥ 32 Zeichen) |
+| `AUTH_SECRET` | Geheimer Schlüssel für Sitzungen, Einladungen und Kalender-Links (≥ 32 Zeichen). Beim Wechsel den alten Wert vorübergehend als `AUTH_SECRET_PREVIOUS` setzen, damit 2FA weiter funktioniert |
 | `APP_BASE_URL` | Öffentliche URL, z. B. `https://bandival.meine-band.de` (für Links in Mails, Kalender-Abos und Rider-Links) |
 | `COOKIE_SECURE` | `true`, sobald HTTPS genutzt wird (Pflicht in Produktion) |
 | `SMTP_*` | Optional: Mailversand für Einladungen, Bestätigungen und Benachrichtigungen |
 | `REGISTRATION_MODE` | `open` (Default), `invite` (nur mit Einladung) oder `closed` – der allererste Account geht immer |
-| `INSTANCE_ADMIN_EMAILS` | Admins der Instanz (kommagetrennt) – pflegen Impressum, Datenschutzerklärung, AGB und Cookie-Hinweis unter *Einstellungen → Rechtliches*. Leer = der zuerst registrierte Account |
+| `INSTANCE_ADMIN_EMAILS` | Admins der Instanz (kommagetrennt) – pflegen Impressum, Datenschutzerklärung, AGB und Cookie-Hinweis unter *Einstellungen → Rechtliches*. Leer = der zuerst registrierte Account (wird er gelöscht, erbt niemand die Rolle – dann hier eine Adresse eintragen) |
 
 <details>
 <summary><b>Alle Variablen</b></summary>
@@ -223,6 +233,8 @@ Für einen Server ohne Git-Checkout gibt es ein schlankes Paket unter [`deploy/`
 | Variable | Bedeutung |
 | --- | --- |
 | `APP_TIMEZONE` | Standard-Zeitzone neuer Bands (Default `Europe/Berlin`) |
+| `APP_BIND` | Adresse, auf der Docker den Port öffnet (Default `0.0.0.0`). Mit Reverse-Proxy auf demselben Server `127.0.0.1` setzen – Docker-Ports umgehen `ufw`/`firewalld` |
+| `GEOCODING` | `off` schaltet die Adressvorschläge für Veranstaltungsorte ab (Default `on`: der Server fragt OpenStreetMap, der Browser nicht) |
 | `CALENDAR_SYNC_ALLOW_PRIVATE` | `true` erlaubt Kalender-Import aus dem LAN (z. B. Nextcloud im selben Netz) |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional: feste Web-Push-Schlüssel (sonst automatisch erzeugt und gespeichert) |
 | `BACKUP_ENABLED`, `BACKUP_RETENTION_DAYS` | Nächtliche JSON-Backups pro Band ins Volume `bandival_backups_data` (Default: an, 14 Tage) |
@@ -297,7 +309,7 @@ Für das Abo der Band-Termine (Tab **Band-Termine abonnieren**) muss der Server 
 
 ## 🧰 Entwicklung
 
-Voraussetzungen: Node.js 22, PostgreSQL 16, optional ffmpeg (Audio-Konvertierung, Tempo-/Tonart-Erkennung, Click-Tracks).
+Voraussetzungen: Node.js 26 (LTS; ab 22 lauffähig), PostgreSQL 16, optional ffmpeg (Audio-Konvertierung, Tempo-/Tonart-Erkennung, Click-Tracks).
 
 ```bash
 cd web

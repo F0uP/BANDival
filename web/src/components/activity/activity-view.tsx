@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Activity } from "lucide-react";
+import { Activity, Trash2 } from "lucide-react";
 import { ACTIVITY_FILTERS, describeActivity } from "@/lib/client/activity";
 import { cn } from "@/lib/client/cn";
 import { formatDateLong, formatTime, toDateKey } from "@/lib/client/format";
 import { useAuditLog } from "@/lib/client/hooks";
 import type { AuditEntry } from "@/lib/client/types";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { Avatar, EmptyState, PageHeader, SkeletonList } from "@/components/ui/display";
 import { useSession } from "@/components/providers/session";
 import { t } from "@/lib/i18n";
@@ -28,7 +28,7 @@ export function ActivityView() {
 
   return (
     <>
-      <PageHeader title={t("Aktivität")} description={t("Was in der Band passiert ist.")} />
+      <PageHeader title={t("Aktivität")} description={t("Was in der Band passiert ist.")} actions={<ButtonLink href="/app/trash" icon={<Trash2 />}>{t("Papierkorb")}</ButtonLink>} />
       <div className="scrollbar-none -mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0">
         {ACTIVITY_FILTERS.map((entry) => (
           <button

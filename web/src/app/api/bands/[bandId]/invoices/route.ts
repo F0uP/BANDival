@@ -54,9 +54,18 @@ export async function POST(request: NextRequest, context: Context) {
     let items = payload.items ?? [];
     let serviceDate = payload.serviceDate ?? null;
     if (payload.eventId) {
-      const event = await prisma.event.findFirst({ where: { id: payload.eventId, bandId } });
+      const event = await prisma.event.findFirst({ where: { id: payload.eventId, bandId }, include: { promoterContact: true } });
       if (!event) throw new HttpError("Termin gehört nicht zur Band.", 400);
-      if (!payload.recipient) recipient = { ...recipient, name: event.contactName ?? "", email: event.contactEmail ?? "" };
+      if (!payload.recipient) {
+        // Full address from the address book when the gig is linked to a promoter.
+        const contact = event.promoterContact;
+        recipient = contact
+          ? {
+              name: contact.contactPerson ?? "", company: contact.name, street: contact.street ?? "", zip: contact.zip ?? "", city: contact.city ?? "",
+              country: contact.country ?? "", email: contact.email ?? event.contactEmail ?? "", vatId: contact.vatId ?? "",
+            }
+          : { ...recipient, name: event.contactName ?? "", email: event.contactEmail ?? "" };
+      }
       if (!payload.items) {
         // German by default (§ 14 UStG); switching the invoice to English relabels this line.
         const line = gigItemText(event, "de", settings.timezone);

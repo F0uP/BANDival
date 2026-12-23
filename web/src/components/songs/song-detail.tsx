@@ -17,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { Badge, Card, CardHeader, EmptyState, Skeleton } from "@/components/ui/display";
 import { Menu, Segmented, Tabs } from "@/components/ui/navigation";
 import { useConfirm, useToast } from "@/components/ui/feedback";
+import { useUndoToast } from "@/lib/client/undo";
+import { partFor } from "@/lib/client/my-part";
 import { usePlayer } from "@/components/providers/player";
 import { useSession } from "@/components/providers/session";
 import { ChordSheet, LyricsText } from "@/components/songs/chord-sheet";
@@ -44,12 +46,14 @@ export function SongDetailView({ songId }: { songId: string }) {
   const params = useSearchParams();
   const { data, error, isLoading, mutate } = useSong(songId);
   const partsQuery = useSongParts(songId);
-  const [partId, setPartId] = useState<string | null>(null);
+  /** undefined = no choice yet → the part for my instrument; null = lead sheet. */
+  const [chosenPartId, setPartId] = useState<string | null | undefined>(undefined);
   const [newPartOpen, setNewPartOpen] = useState(false);
   const { me, band } = useSession();
   const player = usePlayer();
   const confirm = useConfirm();
   const toast = useToast();
+  const undoToast = useUndoToast();
   const feedback = useSaveFeedback();
   const revalidate = useRevalidate();
 
@@ -99,9 +103,12 @@ export function SongDetailView({ songId }: { songId: string }) {
 
   const current = song.audioVersions.find((audio) => audio.isCurrent) ?? song.audioVersions[0];
   const playingThis = Boolean(current && player.track?.url === current.fileUrl && player.playing);
-  const readOnly = band?.role === "guest";
-  const canDelete = roleCan(band?.role, "songs.delete") || song.creator?.id === me?.userId;
+  // Permissions of the SONG's band – a deep link can open a song of another band than the active one.
+  const songRole = (song.bandId ? me?.bands.find((entry) => entry.id === song.bandId)?.role : undefined) ?? band?.role;
+  const readOnly = songRole === "guest";
+  const canDelete = roleCan(songRole, "songs.delete") || song.creator?.id === me?.userId;
   const parts = partsQuery.data?.parts ?? [];
+  const partId = chosenPartId === undefined ? partFor(parts, band?.instrument)?.id ?? null : chosenPartId;
   const activePart = parts.find((part) => part.id === partId) ?? null;
   const lyrics = song.lyricsRevisions[0]?.lyricsMarkdown ?? "";
   const hasChords = Boolean(song.chordProText?.trim());
@@ -112,16 +119,16 @@ export function SongDetailView({ songId }: { songId: string }) {
     const ok = await confirm({
       title: t(`„${song.title}“ löschen?`),
       description: song.setlistItems.length > 0
-        ? t(`Der Song wird auch aus ${song.setlistItems.length} Setlist(s) entfernt. Aufnahmen und Dateien werden gelöscht.`)
-        : t("Aufnahmen, Dateien und Diskussionen werden ebenfalls gelöscht."),
+        ? t("Der Song wird auch aus {0} Setlist(s) entfernt. 30 Tage lang kannst du ihn aus dem Papierkorb zurückholen.", { 0: song.setlistItems.length })
+        : t("30 Tage lang kannst du den Song samt Aufnahmen aus dem Papierkorb zurückholen."),
       confirmLabel: t("Löschen"),
       tone: "danger",
     });
     if (!ok) return;
     try {
-      await api.delete(`/api/songs/${song.id}`);
-      await revalidate("/api/songs", "/api/setlists", "/api/albums");
-      toast.success(t("Song gelöscht."));
+      const { trashId } = await api.delete<{ trashId?: string }>(`/api/songs/${song.id}`);
+      await revalidate("/api/songs?", "/api/setlists", "/api/albums");
+      undoToast(t("Song gelöscht."), song.bandId, trashId);
       router.push("/app/songs");
     } catch (err) {
       toast.error(errorMessage(err));
@@ -288,7 +295,7 @@ export function SongDetailView({ songId }: { songId: string }) {
       {tab === "scores" ? <SongScores song={song} readOnly={readOnly} /> : null}
       {tab === "files" ? <SongFiles song={song} onChanged={refresh} readOnly={readOnly} /> : null}
       {tab === "discussion" ? <SongDiscussion song={song} onChanged={refresh} /> : null}
-      {tab === "tasks" ? <TaskBoard songId={song.id} /> : null}
+      {tab === "tasks" ? <TaskBoard songId={song.id} bandId={song.bandId} /> : null}
 
       {tab === "details" ? (
         <div className="grid gap-6 lg:grid-cols-2">

@@ -110,7 +110,11 @@ fun JsonElement?.asBpm(): Int? = (this as? JsonPrimitive)?.content?.toDoubleOrNu
     val position: Int = 0,
     val transitionNotes: String? = null,
     val customKeySignature: String? = null,
+    val customTempoBpm: JsonElement? = null,
     val customDurationSeconds: Int? = null,
+    /** Section that starts with this song ("Set 2") and break after it. */
+    val sectionLabel: String? = null,
+    val breakAfterMinutes: Int? = null,
     val song: SetlistSong,
 ) {
     val durationSeconds: Int get() = customDurationSeconds ?: song.durationSeconds ?: 0
@@ -201,6 +205,8 @@ fun JsonElement?.asBpm(): Int? = (this as? JsonPrimitive)?.content?.toDoubleOrNu
     val songId: String? = null,
     val leaderId: String = "",
     val leaderName: String = "",
+    /** Device (app instance / browser tab) that leads the click. */
+    val leaderDevice: String? = null,
     val metronome: LiveMetronomeState? = null,
     val message: String? = null,
     val updatedAt: Long = 0,

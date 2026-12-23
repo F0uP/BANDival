@@ -56,6 +56,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Answer buttons (Kann / Vielleicht / Kann nicht) of event notifications -->
+        <receiver
+            android:name=".notify.RsvpReceiver"
+            android:exported="false" />
+
         <service
             android:name=".audio.PlaybackService"
             android:exported="true"

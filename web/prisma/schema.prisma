@@ -229,6 +229,8 @@ model Band {
   mergeConflicts        MergeConflict[]
   riderShares           RiderShare[]
   tours                 Tour[]
+  contacts              BandContact[]
+  trash                 TrashItem[]
 }
 
 model BandMember {
@@ -310,13 +312,13 @@ model KanbanTask {
   songId          String?          @db.Uuid
   title           String
   status          KanbanTaskStatus @default(open)
-  updatedByUserId String           @db.Uuid
+  updatedByUserId String?          @db.Uuid
   createdAt       DateTime         @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime         @updatedAt @db.Timestamptz(6)
   band            Band             @relation(fields: [bandId], references: [id], onDelete: Cascade)
   setlist         Setlist?         @relation(fields: [setlistId], references: [id], onDelete: Cascade)
   song            Song?            @relation(fields: [songId], references: [id], onDelete: Cascade)
-  updatedBy       AppUser          @relation(fields: [updatedByUserId], references: [id], onDelete: Cascade)
+  updatedBy       AppUser?         @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
 
   @@index([bandId, status])
   @@index([setlistId, status])
@@ -451,13 +453,13 @@ model SetlistRehearsalTask {
   isDone          Boolean   @default(false)
   assigneeUserId  String?   @db.Uuid
   dueAt           DateTime? @db.Timestamptz(6)
-  updatedByUserId String    @db.Uuid
+  updatedByUserId String?   @db.Uuid
   createdAt       DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
   setlist         Setlist   @relation(fields: [setlistId], references: [id], onDelete: Cascade)
   song            Song?     @relation(fields: [songId], references: [id], onDelete: SetNull)
   assignee        AppUser?  @relation("RehearsalTaskAssignee", fields: [assigneeUserId], references: [id], onDelete: SetNull)
-  updatedBy       AppUser   @relation("RehearsalTaskUpdater", fields: [updatedByUserId], references: [id], onDelete: Cascade)
+  updatedBy       AppUser?  @relation("RehearsalTaskUpdater", fields: [updatedByUserId], references: [id], onDelete: SetNull)
 
   @@index([setlistId, isDone])
   @@index([dueAt])
@@ -477,7 +479,7 @@ model Event {
   status              String               @default("planned")
   notes               String?
   setlistId           String?              @db.Uuid
-  isPublic            Boolean              @default(true)
+  isPublic            Boolean              @default(false)
   contactName         String?
   contactEmail        String?
   contactPhone        String?
@@ -499,6 +501,10 @@ model Event {
   attendance          EventAttendance[]
   transactions        FinanceTransaction[]
   invoices            Invoice[]
+  venueContactId      String?              @db.Uuid
+  promoterContactId   String?              @db.Uuid
+  venueContact        BandContact?         @relation("EventVenue", fields: [venueContactId], references: [id], onDelete: SetNull)
+  promoterContact     BandContact?         @relation("EventPromoter", fields: [promoterContactId], references: [id], onDelete: SetNull)
 
   @@index([bandId, startsAt])
   @@index([recurrenceGroupId])
@@ -580,6 +586,10 @@ model SetlistItem {
   customDurationSeconds Int?
   setlist               Setlist  @relation(fields: [setlistId], references: [id], onDelete: Cascade)
   song                  Song     @relation(fields: [songId], references: [id], onDelete: Restrict)
+  /// Starts a new section before this song (e.g. "Set 2", "Zugabe").
+  sectionLabel          String?
+  /// Break after this song in minutes (between two sets).
+  breakAfterMinutes     Int?
 
   @@unique([setlistId, position])
   @@index([songId])
@@ -590,12 +600,12 @@ model SetlistRehearsalNote {
   setlistId       String   @db.Uuid
   songId          String   @db.Uuid
   note            String
-  updatedByUserId String   @db.Uuid
+  updatedByUserId String?  @db.Uuid
   createdAt       DateTime @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime @updatedAt @db.Timestamptz(6)
   setlist         Setlist  @relation(fields: [setlistId], references: [id], onDelete: Cascade)
   song            Song     @relation(fields: [songId], references: [id], onDelete: Cascade)
-  updatedBy       AppUser  @relation(fields: [updatedByUserId], references: [id], onDelete: Cascade)
+  updatedBy       AppUser? @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
 
   @@unique([setlistId, songId])
   @@index([setlistId, updatedAt])
@@ -606,7 +616,7 @@ model BandInvite {
   bandId          String         @db.Uuid
   email           String
   tokenHash       String         @unique
-  invitedByUserId String         @db.Uuid
+  invitedByUserId String?        @db.Uuid
   role            MembershipRole @default(member)
   guestSetlistIds String[]       @default([])
   expiresAt       DateTime       @db.Timestamptz(6)
@@ -614,7 +624,7 @@ model BandInvite {
   revokedAt       DateTime?      @db.Timestamptz(6)
   createdAt       DateTime       @default(now()) @db.Timestamptz(6)
   band            Band           @relation(fields: [bandId], references: [id], onDelete: Cascade)
-  invitedBy       AppUser        @relation("InviteCreator", fields: [invitedByUserId], references: [id], onDelete: Cascade)
+  invitedBy       AppUser?       @relation("InviteCreator", fields: [invitedByUserId], references: [id], onDelete: SetNull)
 
   @@index([bandId, expiresAt])
   @@index([email, acceptedAt])
@@ -830,6 +840,8 @@ model RecurringTransaction {
   dayOfMonth   Int
   active       Boolean              @default(true)
   lastRunMonth String?
+  /// First month to book ("YYYY-MM"); null = book from the creation month on.
+  startMonth   String?
   createdAt    DateTime             @default(now()) @db.Timestamptz(6)
   updatedAt    DateTime             @updatedAt @db.Timestamptz(6)
   band         Band                 @relation(fields: [bandId], references: [id], onDelete: Cascade)
@@ -1028,4 +1040,47 @@ model TourItem {
   tour       Tour      @relation(fields: [tourId], references: [id], onDelete: Cascade)
 
   @@index([tourId, startsAt])
+}
+
+/// Address book of a band: venues, promoters, agencies – fills gigs and invoices.
+model BandContact {
+  id             String   @id @default(uuid()) @db.Uuid
+  bandId         String   @db.Uuid
+  /// venue | promoter | agency | other
+  kind           String   @default("promoter")
+  name           String
+  contactPerson  String?
+  street         String?
+  zip            String?
+  city           String?
+  country        String?
+  email          String?
+  phone          String?
+  vatId          String?
+  /// Parking, load-in, power, catering …
+  notes          String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(6)
+  band           Band     @relation(fields: [bandId], references: [id], onDelete: Cascade)
+  venueEvents    Event[]  @relation("EventVenue")
+  promoterEvents Event[]  @relation("EventPromoter")
+
+  @@index([bandId, name])
+}
+
+/// Trash: complete copy of a deleted song/setlist/event/idea – can be restored for 30 days.
+model TrashItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  bandId          String   @db.Uuid
+  /// song | setlist | event | idea
+  kind            String
+  entityId        String   @db.Uuid
+  title           String
+  data            Json
+  deletedByUserId String?  @db.Uuid
+  deletedAt       DateTime @default(now()) @db.Timestamptz(6)
+  band            Band     @relation(fields: [bandId], references: [id], onDelete: Cascade)
+
+  @@index([bandId, deletedAt])
+  @@index([deletedAt])
 }

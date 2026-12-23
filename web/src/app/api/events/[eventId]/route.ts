@@ -3,6 +3,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { AuthError, assertEventAccess, requireAuthUser, requireBandAction, writeAuditLog } from "@/lib/auth";
 import { parseUuid } from "@/lib/api";
+import { assertContactsInBand } from "@/lib/contacts";
+import { moveToTrash } from "@/lib/trash";
 import { errorResponse, json } from "@/lib/http";
 import { notifyBandMembers } from "@/lib/notifications";
 import { assertSetlistInBand, eventFieldsSchema, loadEnrichedEvents } from "@/lib/events";
@@ -50,6 +52,7 @@ export async function PATCH(request: NextRequest, context: Context) {
     await requireBandAction(session.userId, bandId, "events.manage");
     const { scope, ...payload } = patchSchema.parse(await request.json());
     await assertSetlistInBand(bandId, payload.setlistId);
+    await assertContactsInBand(bandId, [payload.venueContactId]);
 
     const startsAt = payload.startsAt ? new Date(payload.startsAt) : event.startsAt;
     const endsAt = payload.endsAt === undefined ? event.endsAt : payload.endsAt ? new Date(payload.endsAt) : null;
@@ -68,10 +71,22 @@ export async function PATCH(request: NextRequest, context: Context) {
 
     await prisma.$transaction(async (tx) => {
       if (scope === "series" && event.recurrenceGroupId) {
-        // Times are only changed for this occurrence; shared fields apply to the whole series.
-        await tx.event.updateMany({ where: { recurrenceGroupId: event.recurrenceGroupId, bandId }, data: shared });
+        // "Titel, Ort, Typ und Notizen für die ganze Serie übernehmen": only those fields, only the ones that
+        // were actually changed here, and only for this and later occurrences. Status (single cancellations) and
+        // setlists of individual rehearsals stay as they are; past events keep their history.
+        const seriesData: Record<string, unknown> = {};
+        if (shared.title !== undefined && shared.title !== event.title) seriesData.title = shared.title;
+        if (shared.kind !== undefined && shared.kind !== event.kind) seriesData.kind = shared.kind;
+        if (shared.venueLabel !== undefined && shared.venueLabel !== event.venueLabel) seriesData.venueLabel = shared.venueLabel;
+        if (shared.notes !== undefined && shared.notes !== event.notes) seriesData.notes = shared.notes;
+        if (Object.keys(seriesData).length) {
+          await tx.event.updateMany({
+            where: { recurrenceGroupId: event.recurrenceGroupId, bandId, startsAt: { gte: event.startsAt } },
+            data: seriesData,
+          });
+        }
       }
-      await tx.event.update({ where: { id: eventId }, data: { ...shared, startsAt, endsAt } });
+      await tx.event.update({ where: { id: eventId }, data: { ...shared, startsAt, endsAt, venueContactId: payload.venueContactId } });
     });
 
     const timeChanged = startsAt.getTime() !== event.startsAt.getTime();
@@ -94,7 +109,16 @@ export async function PATCH(request: NextRequest, context: Context) {
         type: cancelled ? "event_cancelled" : "event_moved",
         title: cancelled ? `Abgesagt: ${payload.title ?? event.title}` : `Verschoben: ${payload.title ?? event.title}`,
         body: cancelled ? `Der Termin am ${dateLabel} findet nicht statt.` : `Neuer Zeitpunkt: ${dateLabel}.`,
+        // Per recipient language (the German source text above is kept for the in-app list).
+        render: (t, locale) => {
+          const label = startsAt.toLocaleString(locale === "en" ? "en-GB" : "de-DE", { timeZone, dateStyle: "medium", timeStyle: "short" });
+          const title = payload.title ?? event.title;
+          return cancelled
+            ? { title: t("Abgesagt: {0}", { 0: title }), body: t("Der Termin am {0} findet nicht statt.", { 0: label }) }
+            : { title: t("Verschoben: {0}", { 0: title }), body: t("Neuer Zeitpunkt: {0}.", { 0: label }) };
+        },
         payload: { eventId },
+        ...(cancelled ? {} : { rsvp: { eventId, startsAt } }),
       });
     }
 
@@ -113,18 +137,23 @@ export async function DELETE(request: NextRequest, context: Context) {
     const scope = request.nextUrl.searchParams.get("scope");
 
     let deleted = 1;
+    let ids = [eventId];
     if ((scope === "series" || scope === "following") && event.recurrenceGroupId) {
-      const result = await prisma.event.deleteMany({
+      const series = await prisma.event.findMany({
         where: {
           bandId,
           recurrenceGroupId: event.recurrenceGroupId,
           ...(scope === "following" ? { startsAt: { gte: event.startsAt } } : {}),
         },
+        select: { id: true },
       });
-      deleted = result.count;
-    } else {
-      await prisma.event.delete({ where: { id: eventId } });
+      deleted = series.length;
+      ids = [eventId, ...series.map((entry) => entry.id).filter((id) => id !== eventId)];
     }
+    const trashId = await moveToTrash({
+      kind: "event", ids, bandId, userId: session.userId,
+      title: `${event.title} · ${event.startsAt.toLocaleDateString("de-DE", { timeZone })}${deleted > 1 ? ` (${deleted}×)` : ""}`,
+    });
 
     await writeAuditLog({
       bandId,
@@ -148,7 +177,7 @@ export async function DELETE(request: NextRequest, context: Context) {
       });
     }
 
-    return NextResponse.json({ ok: true, deleted });
+    return NextResponse.json({ ok: true, deleted, trashId });
   } catch (error) {
     return errorResponse(error, "Termin konnte nicht gelöscht werden.");
   }

@@ -1,3 +1,4 @@
+import { collectBandFiles, purgeBandFiles } from "@/lib/band-files";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -93,10 +94,12 @@ export async function DELETE(request: NextRequest, context: Context) {
       throw new AuthError("Der eingegebene Name stimmt nicht mit dem Bandnamen überein.", 400);
     }
 
+    const files = await collectBandFiles(bandId);
     await prisma.$transaction([
       prisma.setlistItem.deleteMany({ where: { setlist: { bandId } } }),
       prisma.band.delete({ where: { id: bandId } }),
     ]);
+    await purgeBandFiles(files);
 
     return NextResponse.json({ ok: true });
   } catch (error) {

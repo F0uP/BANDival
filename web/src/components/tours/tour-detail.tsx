@@ -11,13 +11,15 @@ import { api, errorMessage } from "@/lib/client/api";
 import { cn } from "@/lib/client/cn";
 import { intlLocale, t, translatable } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
-import { Badge, Card, EmptyState, PageHeader, Skeleton } from "@/components/ui/display";
+import { Badge, EmptyState, PageHeader, Skeleton } from "@/components/ui/display";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/form";
 import { Menu, Segmented } from "@/components/ui/navigation";
 import { useConfirm, useToast } from "@/components/ui/feedback";
 import { useSession } from "@/components/providers/session";
 import { formatDayRange, money, TourDialog } from "@/components/tours/tours-view";
+import { fromZonedInput, toZonedInput } from "@/lib/dates"; // tour times are band time, not browser time
+import { parseEuro } from "@/components/finance/invoice-shared";
 
 type ItemKind = "travel" | "accommodation" | "meal" | "appointment" | "note";
 
@@ -89,13 +91,6 @@ function eachDay(from: string, to: string): string[] {
     if (key >= to) break;
   }
   return days;
-}
-
-function toLocalInput(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  const pad = (number: number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 type Row =
@@ -270,6 +265,7 @@ export function TourDetail({ tourId }: { tourId: string }) {
           tourId={tour.id}
           day={itemDialog.day}
           item={itemDialog.item}
+          zone={tour.timezone}
           onClose={() => setItemDialog(null)}
           onSaved={() => { setItemDialog(null); void mutate(); }}
         />
@@ -280,12 +276,12 @@ export function TourDetail({ tourId }: { tourId: string }) {
   );
 }
 
-function ItemDialog({ tourId, day, item, onClose, onSaved }: { tourId: string; day: string; item: TourItem | null; onClose: () => void; onSaved: () => void }) {
+function ItemDialog({ tourId, day, item, zone, onClose, onSaved }: { tourId: string; day: string; item: TourItem | null; zone: string; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [kind, setKind] = useState<ItemKind>(item?.kind ?? "travel");
   const [title, setTitle] = useState(item?.title ?? "");
-  const [startsAt, setStartsAt] = useState(item ? toLocalInput(item.startsAt) : `${day}T10:00`);
-  const [endsAt, setEndsAt] = useState(toLocalInput(item?.endsAt ?? null));
+  const [startsAt, setStartsAt] = useState(item ? toZonedInput(item.startsAt, zone) : `${day}T10:00`);
+  const [endsAt, setEndsAt] = useState(toZonedInput(item?.endsAt ?? null, zone));
   const [location, setLocation] = useState(item?.location ?? "");
   const [toLocation, setToLocation] = useState(item?.toLocation ?? "");
   const [distance, setDistance] = useState(item?.distanceKm ? String(item.distanceKm) : "");
@@ -297,12 +293,12 @@ function ItemDialog({ tourId, day, item, onClose, onSaved }: { tourId: string; d
   const save = async () => {
     setSaving(true);
     try {
-      const costValue = Number(cost.replace(/\./g, "").replace(",", "."));
+      const costValue = (parseEuro(cost) ?? NaN) / 100;
       const body = {
         kind,
         title: title.trim() || KIND_LABEL[kind],
-        startsAt: new Date(startsAt).toISOString(),
-        endsAt: endsAt ? new Date(endsAt).toISOString() : null,
+        startsAt: fromZonedInput(startsAt, zone),
+        endsAt: endsAt ? fromZonedInput(endsAt, zone) : null,
         location: location || null,
         toLocation: kind === "travel" ? toLocation || null : null,
         distanceKm: kind === "travel" && distance ? Math.round(Number(distance)) : null,

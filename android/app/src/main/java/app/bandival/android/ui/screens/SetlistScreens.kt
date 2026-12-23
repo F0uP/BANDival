@@ -128,7 +128,7 @@ fun SetlistDetailScreen(scope: AppScope, setlistId: String) {
                             Text("${index + 1}", Modifier.width(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Column(Modifier.weight(1f)) {
                                 Text(item.song.title, style = MaterialTheme.typography.titleMedium)
-                                Text(listOfNotNull(item.key, item.song.tempoBpm.asBpm()?.let { "$it BPM" }, formatDuration(item.durationSeconds)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(listOfNotNull(item.key, (item.customTempoBpm.asBpm() ?: item.song.tempoBpm.asBpm())?.let { "$it BPM" }, formatDuration(item.durationSeconds)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (!item.transitionNotes.isNullOrBlank()) Text("→ ${item.transitionNotes}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                             }
                         }

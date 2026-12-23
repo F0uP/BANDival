@@ -9,6 +9,7 @@ import { formatRelative } from "@/lib/client/format";
 import { useNotifications } from "@/lib/client/hooks";
 import type { AppNotification } from "@/lib/client/types";
 import { Button } from "@/components/ui/button";
+import { useSession } from "@/components/providers/session";
 import { t } from "@/lib/i18n";
 
 function iconFor(notification: AppNotification) {
@@ -18,11 +19,14 @@ function iconFor(notification: AppNotification) {
   return <Music2 />;
 }
 
+/** Same order as the server (lib/notifications targetPath, used for push and e-mail): url > song > setlist > event. */
 function targetFor(notification: AppNotification): string | null {
   const payload = notification.payload ?? {};
+  if (typeof payload.url === "string" && payload.url.startsWith("/") && !payload.url.startsWith("//")) return payload.url;
   if (payload.songId) return `/app/songs/${payload.songId}`;
   if (payload.setlistId) return `/app/setlists/${payload.setlistId}`;
-  if (payload.eventId || notification.type.startsWith("event")) return "/app/calendar";
+  if (payload.eventId) return `/app/events/${payload.eventId}`;
+  if (notification.type.startsWith("event")) return "/app/calendar";
   if (notification.type.startsWith("invite")) return "/app/band";
   return null;
 }
@@ -32,6 +36,7 @@ export function NotificationsButton() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const router = useRouter();
+  const { bandId, me, setBandId } = useSession();
   const unread = data?.unreadCount ?? 0;
 
   useEffect(() => {
@@ -61,6 +66,10 @@ export function NotificationsButton() {
       void api.patch("/api/notifications", { notificationId: notification.id }).then(() => mutate());
     }
     const target = targetFor(notification);
+    // A notification of another band: switch to that band first, otherwise lists and permissions are wrong.
+    if (notification.bandId && notification.bandId !== bandId && me?.bands.some((entry) => entry.id === notification.bandId)) {
+      setBandId(notification.bandId);
+    }
     if (target) router.push(target);
   };
 
@@ -70,7 +79,7 @@ export function NotificationsButton() {
         type="button"
         onClick={() => setOpen((current) => !current)}
         className="relative inline-flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-        aria-label={unread > 0 ? `Benachrichtigungen (${unread} neu)` : t("Benachrichtigungen")}
+        aria-label={unread > 0 ? t("Benachrichtigungen ({0} neu)", { 0: unread }) : t("Benachrichtigungen")}
         aria-expanded={open}
       >
         <Bell className="size-[18px]" />

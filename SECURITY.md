@@ -11,7 +11,10 @@ und veröffentlichen einen Fix, bevor Details öffentlich werden.
 1. **HTTPS** vor Bandival (Caddy, Traefik, nginx) und `COOKIE_SECURE=true`.
 2. **`AUTH_SECRET`**: mindestens 32 zufällige Zeichen, z. B. `openssl rand -base64 48`. Daraus werden
    Session-Hashes, Token-Signaturen und der Schlüssel für gespeicherte 2FA-Secrets abgeleitet.
-   Ein Wechsel meldet alle Geräte ab und macht eingerichtete 2FA-Apps und Wiederherstellungscodes ungültig.
+   Ein Wechsel meldet alle Geräte ab und macht offene Einladungs-, Reset- und Kalender-Abo-Links ungültig.
+   Damit eingerichtete 2FA-Apps und Wiederherstellungscodes weiter funktionieren, den alten Wert beim Wechsel
+   als `AUTH_SECRET_PREVIOUS` setzen: 2FA-Schlüssel werden dann beim nächsten Login neu verschlüsselt.
+   `AUTH_SECRET_PREVIOUS` erst entfernen, wenn alle 2FA-Nutzer:innen sich einmal angemeldet haben.
 3. **`TRUSTED_PROXY_COUNT`** passend zur Anzahl Reverse-Proxys setzen (Default 1) – sonst lässt sich das
    Login-Rate-Limit über gefälschte `X-Forwarded-For`-Header umgehen.
 4. **`.env` niemals committen.** Ist eine `.env` je in die Git-Historie gelangt, gelten **alle** Werte darin als

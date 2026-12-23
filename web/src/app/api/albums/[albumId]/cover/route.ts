@@ -23,7 +23,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ al
     }
 
     const previous = await prisma.album.findUnique({ where: { id: albumId }, select: { coverUrl: true } });
-    const coverUrl = await saveUpload(file, "albums", albumId, { maxBytes: MAX_IMAGE_BYTES, fallbackExtension: ".png" });
+    const coverUrl = await saveUpload(file, "albums", albumId, { maxBytes: MAX_IMAGE_BYTES, image: true });
     const album = await prisma.album.update({ where: { id: albumId }, data: { coverUrl }, select: { id: true, coverUrl: true } });
     await deleteUpload(previous?.coverUrl);
 

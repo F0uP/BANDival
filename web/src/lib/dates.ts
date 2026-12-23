@@ -124,3 +124,17 @@ export function dayIntervalInZone(dateKey: string, timeZone: string): { start: D
     end: zonedTimeToUtc(addDaysToKey(dateKey, 1), "00:00", timeZone),
   };
 }
+
+/** Value of a datetime-local input for an instant, in the given timezone ("" for null). */
+export function toZonedInput(value: string | null, timeZone: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return `${dateKeyInZone(date, timeZone)}T${timeInZone(date, timeZone)}`;
+}
+
+/** ISO instant of a datetime-local input that was entered in the given timezone (null when empty). */
+export function fromZonedInput(value: string, timeZone: string): string | null {
+  if (!value) return null;
+  const [dateKey, time = "00:00"] = value.split("T");
+  return zonedTimeToUtc(dateKey, time.slice(0, 5), timeZone).toISOString();
+}

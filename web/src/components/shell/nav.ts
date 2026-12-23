@@ -1,4 +1,4 @@
-import { Activity, CalendarDays, Home, Lightbulb, ListMusic, Music2, PiggyBank, Route, Settings, Users, type LucideIcon } from "lucide-react";
+import { Activity, BookUser, CalendarDays, Home, Lightbulb, ListMusic, Music2, PiggyBank, Route, Settings, Users, type LucideIcon } from "lucide-react";
 import type { BandRole } from "@/lib/permissions";
 import { translatable } from "@/lib/i18n";
 
@@ -15,6 +15,7 @@ export const SECONDARY_NAV: NavItem[] = translatable([
   { href: "/app/ideas", label: "Ideen", icon: Lightbulb },
   { href: "/app/tours", label: "Touren", icon: Route },
   { href: "/app/band", label: "Band", icon: Users },
+  { href: "/app/contacts", label: "Adressbuch", icon: BookUser },
   { href: "/app/finance", label: "Bandkasse", icon: PiggyBank },
   { href: "/app/activity", label: "Aktivität", icon: Activity },
   { href: "/app/settings", label: "Einstellungen", icon: Settings, guest: true },

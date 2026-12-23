@@ -36,12 +36,15 @@ type SetlistWithDetails = Prisma.SetlistGetPayload<{ include: typeof setlistDeta
 export function presentSetlist(setlist: SetlistWithDetails) {
   const legacy = decodeLegacyDescription(setlist.description);
   const totalSeconds = setlist.items.reduce((sum, item) => sum + (item.customDurationSeconds ?? item.song.durationSeconds ?? 0), 0);
+  // A break after the last song is not part of the set.
+  const breakSeconds = setlist.items.slice(0, -1).reduce((sum, item) => sum + (item.breakAfterMinutes ?? 0) * 60, 0);
   return {
     ...setlist,
     description: legacy.description,
     instruments: setlist.instruments.length > 0 ? setlist.instruments : legacy.instruments,
     equipment: setlist.equipment.length > 0 ? setlist.equipment : legacy.equipment,
     totalSeconds,
+    breakSeconds,
   };
 }
 

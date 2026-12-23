@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
 import QRCode from "qrcode";
 import { z } from "zod";
-import { toWinAnsi } from "@/lib/setlist-pdf";
+import { toWinAnsi, toWinAnsiLines } from "@/lib/setlist-pdf";
+import { computeTotals, formatInvoiceNumber, numberRestartsYearly } from "@/lib/invoice-math";
 import { resolveUploadPath } from "@/lib/storage";
 
 /* ---------------- Settings (issuer data of the band) ---------------- */
@@ -66,29 +67,7 @@ export const itemSchema = z.object({
 export type InvoiceRecipient = z.infer<typeof recipientSchema>;
 export type InvoiceItem = z.infer<typeof itemSchema>;
 
-export function computeTotals(items: InvoiceItem[], smallBusiness: boolean, reverseCharge = false) {
-  const lines = items.map((item) => Math.round(item.quantity * item.unitPriceCents));
-  const netCents = lines.reduce((sum, value) => sum + value, 0);
-  const byRate = new Map<number, number>();
-  if (!smallBusiness && !reverseCharge) {
-    items.forEach((item, index) => byRate.set(item.vatRate, (byRate.get(item.vatRate) ?? 0) + lines[index]));
-  }
-  // Net amounts per tax rate (§ 14 Abs. 4 Nr. 7 UStG) – zero-rated lines are listed as well.
-  const vatGroups = Array.from(byRate, ([rate, base]) => ({ rate, baseCents: base, vatCents: Math.round((base * rate) / 100) }))
-    .filter((group) => group.baseCents !== 0)
-    .sort((a, b) => b.rate - a.rate);
-  const vatCents = vatGroups.reduce((sum, group) => sum + group.vatCents, 0);
-  return { lines, netCents, vatGroups, vatCents, grossCents: netCents + vatCents };
-}
-
-/** Formats the invoice number from the pattern ({YYYY}, {YY}, {MM}, {N…} = zero-padded sequence). */
-export function formatInvoiceNumber(pattern: string, year: number, month: number, sequence: number): string {
-  return (pattern || "RE-{YYYY}-{NNN}")
-    .replace(/\{YYYY\}/g, String(year))
-    .replace(/\{YY\}/g, String(year).slice(-2))
-    .replace(/\{MM\}/g, String(month).padStart(2, "0"))
-    .replace(/\{(N+)\}/g, (_, digits: string) => String(sequence).padStart(digits.length, "0"));
-}
+export { computeTotals, formatInvoiceNumber, numberRestartsYearly };
 
 /**
  * Mandatory information according to § 14 Abs. 4 UStG – an invoice can only be issued when nothing is missing.
@@ -189,11 +168,39 @@ function draw(page: PDFPage, value: string, x: number, y: number, font: PDFFont,
   page.drawText(text, { x: align === "right" ? x - width : x, y, font, size, color });
 }
 
+/** One-line text that must stay inside its box: shrinks down to 60 %, then gets an ellipsis. */
+function drawFitted(page: PDFPage, value: string, x: number, y: number, font: PDFFont, size: number, maxWidth: number, color = INK, align: "left" | "right" = "left") {
+  let text = toWinAnsi(value);
+  let fitted = size;
+  while (fitted > size * 0.6 && font.widthOfTextAtSize(text, fitted) > maxWidth) fitted -= 0.25;
+  if (font.widthOfTextAtSize(text, fitted) > maxWidth) {
+    while (text.length > 1 && font.widthOfTextAtSize(`${text}...`, fitted) > maxWidth) text = text.slice(0, -1);
+    text = `${text.trimEnd()}...`;
+  }
+  draw(page, text, x, y, font, fitted, color, align);
+}
+
+/** Splits words that are wider than the column (long URLs, compound words). */
+function breakWord(word: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  if (font.widthOfTextAtSize(word, size) <= maxWidth) return [word];
+  const parts: string[] = [];
+  let part = "";
+  for (const char of word) {
+    if (part && font.widthOfTextAtSize(part + char, size) > maxWidth) {
+      parts.push(part);
+      part = char;
+    } else {
+      part += char;
+    }
+  }
+  return part ? [...parts, part] : parts;
+}
+
 function wrap(value: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const lines: string[] = [];
-  for (const paragraph of toWinAnsi(value).split("\n")) {
+  for (const paragraph of toWinAnsiLines(value)) {
     let line = "";
-    for (const word of paragraph.split(/\s+/)) {
+    for (const word of paragraph.split(/\s+/).flatMap((entry) => breakWord(entry, font, size, maxWidth))) {
       const candidate = line ? `${line} ${word}` : word;
       if (font.widthOfTextAtSize(candidate, size) > maxWidth && line) {
         lines.push(line);
@@ -277,7 +284,7 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     ].map((column) => column.filter(Boolean));
     const columnWidth = width / 3;
     columns.forEach((column, index) => {
-      column.slice(0, 5).forEach((line, row) => draw(target, line, left + index * columnWidth, top - 10 - row * 9, font, 7, MUTED));
+      column.slice(0, 5).forEach((line, row) => drawFitted(target, line, left + index * columnWidth, top - 10 - row * 9, font, 7, columnWidth - 8, MUTED));
     });
   };
 
@@ -287,19 +294,35 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     const scale = Math.min((22 * MM) / logo.height, (55 * MM) / logo.width);
     page.drawImage(logo, { x: left, y: headerTop - logo.height * scale, width: logo.width * scale, height: logo.height * scale });
   } else {
-    draw(page, issuer.issuerName, left, headerTop - 16, bold, 18, accent);
+    wrap(issuer.issuerName, bold, 18, 90 * MM).slice(0, 3).forEach((line, index) => draw(page, line, left, headerTop - 16 - index * 21, bold, 18, accent));
   }
   const issuerLines = [issuer.issuerName, issuer.issuerContact, issuer.street, [issuer.zip, issuer.city].filter(Boolean).join(" "), issuer.email, issuer.phone].filter(Boolean);
-  issuerLines.forEach((line, index) => draw(page, line, right, headerTop - 6 - index * 11, index === 0 ? bold : font, index === 0 ? 10 : 9, index === 0 ? INK : MUTED, "right"));
+  // Names and addresses are mandatory information (§ 14 UStG): they wrap, they are never cut off.
+  let issuerY = headerTop - 6;
+  issuerLines.forEach((entry, index) => {
+    const face = index === 0 ? bold : font;
+    const size = index === 0 ? 10 : 9;
+    for (const line of wrap(entry, face, size, 70 * MM)) {
+      draw(page, line, right, issuerY, face, size, index === 0 ? INK : MUTED, "right");
+      issuerY -= 11;
+    }
+  });
 
   /* DIN 5008 (form B) address field: 45 mm from top, sender line above */
   const addressTop = A4[1] - 45 * MM;
   const senderLine = [issuer.issuerName, issuer.street, [issuer.zip, issuer.city].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
-  draw(page, senderLine, left, addressTop + 2, font, 7, MUTED);
+  drawFitted(page, senderLine, left, addressTop + 2, font, 7, 85 * MM, MUTED);
   page.drawLine({ start: { x: left, y: addressTop - 1 }, end: { x: left + 85 * MM, y: addressTop - 1 }, thickness: 0.4, color: LINE });
   const recipient = input.recipient;
   const recipientLines = [recipient.company, recipient.name, recipient.street, [recipient.zip, recipient.city].filter(Boolean).join(" "), recipient.country && recipient.country !== L.domesticCountry ? recipient.country : ""].filter(Boolean);
-  recipientLines.forEach((line, index) => draw(page, line, left, addressTop - 16 - index * 13, index === 0 ? bold : font, 10.5));
+  let recipientY = addressTop - 16;
+  recipientLines.forEach((entry, index) => {
+    const face = index === 0 ? bold : font;
+    for (const line of wrap(entry, face, 10.5, 85 * MM)) {
+      draw(page, line, left, recipientY, face, 10.5);
+      recipientY -= 13;
+    }
+  });
 
   /* Info block (right) */
   const infoRows: Array<[string, string]> = [
@@ -309,14 +332,28 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     [L.due, dateDe(input.dueDate)],
     ...(recipient.vatId ? [[L.clientVat, recipient.vatId] as [string, string]] : []),
   ];
+  const infoTop = Math.min(addressTop - 16, issuerY - 10);
   infoRows.filter(([, value]) => value).forEach(([label, value], index) => {
-    const y = addressTop - 16 - index * 14;
+    const y = infoTop - index * 14;
     draw(page, label, right - 40 * MM, y, font, 8.5, MUTED, "right");
     draw(page, value, right, y, label === L.number ? bold : font, 9.5, INK, "right");
   });
 
-  /* Title */
+  /** Text above the footer; continues on a new page when the current one is full. */
+  const BOTTOM = 32 * MM;
   let y = A4[1] - 103 * MM;
+  const writeText = (text: string, size: number, lineHeight: number, maxWidth: number, color = INK) => {
+    for (const line of wrap(text, font, size, maxWidth)) {
+      if (y < BOTTOM) {
+        page = pdf.addPage(A4);
+        y = A4[1] - 25 * MM;
+      }
+      draw(page, line, left, y, font, size, color);
+      y -= lineHeight;
+    }
+  };
+
+  /* Title */
   draw(page, title, left, y, bold, 20, INK);
   if (input.number) draw(page, `${L.no} ${input.number}`, left + bold.widthOfTextAtSize(title, 20) + 10, y + 1, font, 12, MUTED);
   page.drawRectangle({ x: left, y: y - 9, width: 28, height: 3, color: accent });
@@ -327,10 +364,7 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
   const introText = input.cancelsNumber
     ? L.cancelIntro(input.cancelsNumber)
     : input.intro || L.defaultIntro || issuer.intro;
-  for (const line of wrap(introText, font, 10, width)) {
-    draw(page, line, left, y, font, 10);
-    y -= 14;
-  }
+  writeText(introText, 10, 14, width);
   y -= 10;
 
   /* Items table */
@@ -344,13 +378,16 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     if (!noVat) draw(target, L.vat, columns.vat, top, bold, 8.5, MUTED, "right");
     draw(target, L.amount, columns.total, top, bold, 8.5, MUTED, "right");
   };
+  if (y < 90 * MM) {
+    page = pdf.addPage(A4);
+    y = A4[1] - 25 * MM;
+  }
   header(page, y);
   y -= 24;
   input.items.forEach((item, index) => {
     const descriptionLines = wrap(item.description, font, 10, columns.quantity - columns.description - 22 * MM);
     const needed = descriptionLines.length * 13 + 12;
     if (y - needed < 75 * MM) {
-      drawFooter(page);
       page = pdf.addPage(A4);
       y = A4[1] - 25 * MM;
       header(page, y);
@@ -370,7 +407,6 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
 
   /* Totals */
   if (y < 95 * MM) {
-    drawFooter(page);
     page = pdf.addPage(A4);
     y = A4[1] - 30 * MM;
   }
@@ -395,12 +431,7 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     : input.smallBusiness
       ? L.smallBusiness
       : null;
-  if (taxNote) {
-    for (const line of wrap(taxNote, font, 9, width)) {
-      draw(page, line, left, y, font, 9, MUTED);
-      y -= 12;
-    }
-  }
+  if (taxNote) writeText(taxNote, 9, 12, width, MUTED);
 
   /* Payment */
   y -= 10;
@@ -413,31 +444,28 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
     ? giroCodePayload({ name: issuer.accountHolder || issuer.issuerName, iban: issuer.iban, bic: issuer.bic, amountCents: totals.grossCents, reference: input.number ? `${L.reference} ${input.number}` : L.reference })
     : null;
   const textWidth = qrPayload ? width - 34 * MM : width;
-  const paymentTop = y;
-  for (const line of wrap(payment, font, 10, textWidth)) {
-    draw(page, line, left, y, font, 10);
-    y -= 14;
+  // The GiroCode needs its full height above the footer.
+  if (qrPayload && y < 62 * MM) {
+    page = pdf.addPage(A4);
+    y = A4[1] - 25 * MM;
   }
+  const paymentTop = y;
+  const paymentPage = page;
+  writeText(payment, 10, 14, textWidth);
   if (input.notes) {
     y -= 6;
-    for (const line of wrap(input.notes, font, 9.5, textWidth)) {
-      draw(page, line, left, y, font, 9.5, MUTED);
-      y -= 13;
-    }
+    writeText(input.notes, 9.5, 13, textWidth, MUTED);
   }
   if (issuer.footer) {
     y -= 6;
-    for (const line of wrap(issuer.footer, font, 9.5, textWidth)) {
-      draw(page, line, left, y, font, 9.5, MUTED);
-      y -= 13;
-    }
+    writeText(issuer.footer, 9.5, 13, textWidth, MUTED);
   }
   if (qrPayload) {
     const png = await QRCode.toBuffer(qrPayload, { type: "png", errorCorrectionLevel: "M", margin: 1, width: 300 });
     const image = await pdf.embedPng(png);
     const size = 28 * MM;
-    page.drawImage(image, { x: right - size, y: paymentTop - size + 10, width: size, height: size });
-    draw(page, L.girocode, right - size / 2 - font.widthOfTextAtSize(L.girocode, 6.5) / 2, paymentTop - size + 2, font, 6.5, MUTED);
+    paymentPage.drawImage(image, { x: right - size, y: paymentTop - size + 10, width: size, height: size });
+    draw(paymentPage, L.girocode, right - size / 2 - font.widthOfTextAtSize(L.girocode, 6.5) / 2, paymentTop - size + 2, font, 6.5, MUTED);
   }
 
   if (input.status === "draft" || input.status === "cancelled") {

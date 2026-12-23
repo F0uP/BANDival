@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { AuthError, assertSetlistAccess, assertSongsInBand, requireAuthUser, requireBandAction, writeAuditLog } from "@/lib/auth";
 import { parseUuid } from "@/lib/api";
+import { moveToTrash } from "@/lib/trash";
 import { errorResponse, json } from "@/lib/http";
 import { loadSetlist, normalizeTags } from "@/lib/setlists";
 import { conflictBody, currentRevision, saveDocument, setlistItemKey, type DocState } from "@/lib/merge/server";
@@ -31,11 +32,14 @@ export async function GET(request: NextRequest, context: Context) {
     const session = await requireAuthUser(request);
     const setlistId = parseUuid((await context.params).setlistId, "Setlist-ID");
     await assertSetlistAccess(session.userId, setlistId, { allowGuest: true });
+    // Revision BEFORE the content: if someone saves in between, the client's base is older than its content
+    // (harmless for the merge) – never newer (that would make the next save undo the other change).
+    const revision = await currentRevision("setlist", setlistId);
     const setlist = await loadSetlist(setlistId);
     if (!setlist) {
       throw new AuthError("Setlist nicht gefunden.", 404);
     }
-    return json({ setlist: { ...setlist, revision: await currentRevision("setlist", setlistId) } });
+    return json({ setlist: { ...setlist, revision } });
   } catch (error) {
     return errorResponse(error, "Setlist konnte nicht geladen werden.");
   }
@@ -80,6 +84,8 @@ export async function PATCH(request: NextRequest, context: Context) {
               customKeySignature: before?.customKeySignature ?? null,
               customTempoBpm: before?.customTempoBpm ?? null,
               customDurationSeconds: before?.customDurationSeconds ?? null,
+              sectionLabel: before?.sectionLabel ?? null,
+              breakAfterMinutes: before?.breakAfterMinutes ?? null,
             };
           });
         }
@@ -121,7 +127,7 @@ export async function DELETE(request: NextRequest, context: Context) {
       throw new AuthError("Setlist nicht gefunden.", 404);
     }
 
-    await prisma.setlist.delete({ where: { id: setlistId } });
+    const trashId = await moveToTrash({ kind: "setlist", ids: [setlistId], bandId, title: existing.name, userId: session.userId });
 
     await writeAuditLog({
       bandId,
@@ -132,7 +138,7 @@ export async function DELETE(request: NextRequest, context: Context) {
       payload: { name: existing.name },
     });
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId });
   } catch (error) {
     return errorResponse(error, "Setlist konnte nicht gelöscht werden.");
   }

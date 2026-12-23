@@ -1,7 +1,7 @@
 package app.bandival.android.ui.screens
 
 import app.bandival.android.security.Passkeys
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material3.OutlinedButton
@@ -131,7 +131,7 @@ fun LoginScreen(app: BandivalApp, onLoggedIn: () -> Unit, onChangeServer: () -> 
     var forgotOpen by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val activity = LocalContext.current as? android.app.Activity
+    val activity = LocalActivity.current
 
     fun submit() {
         busy = true

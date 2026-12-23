@@ -5,13 +5,17 @@ import { prisma } from "@/lib/prisma";
 import { parseBandId } from "@/lib/api";
 import { AuthError, requireAuthUser, requireBandAction, requireBandMembership, writeAuditLog } from "@/lib/auth";
 import { errorResponse, json } from "@/lib/http";
+import { assertContactsInBand } from "@/lib/contacts";
 import { notifyBandMembers } from "@/lib/notifications";
+import { roleCan } from "@/lib/permissions";
 import { assertSetlistInBand, eventFieldsSchema, loadEnrichedEvents, shiftKeepingLocalTime } from "@/lib/events";
 
 const createEventSchema = eventFieldsSchema.extend({
   bandId: z.string().uuid(),
   recurrenceEveryDays: z.number().int().min(1).max(365).nullable().optional(),
   recurrenceCount: z.number().int().min(1).max(104).nullable().optional(),
+  /** Show a gig on the public band page (owner/admin only). New events are private by default. */
+  isPublic: z.boolean().optional(),
 });
 
 const KIND_LABEL: Record<string, string> = { rehearsal: "Probe", gig: "Gig", meeting: "Meeting", other: "Termin" };
@@ -57,8 +61,10 @@ export async function POST(request: NextRequest) {
   try {
     const session = await requireAuthUser(request);
     const payload = createEventSchema.parse(await request.json());
-    await requireBandAction(session.userId, payload.bandId, "events.create");
+    const role = await requireBandAction(session.userId, payload.bandId, "events.create");
+    const isPublic = payload.kind === "gig" && payload.isPublic === true && roleCan(role, "public.manage");
     await assertSetlistInBand(payload.bandId, payload.setlistId);
+    await assertContactsInBand(payload.bandId, [payload.venueContactId]);
 
     const band = await prisma.band.findUnique({ where: { id: payload.bandId }, select: { timezone: true } });
     const timeZone = band?.timezone ?? "Europe/Berlin";
@@ -88,6 +94,8 @@ export async function POST(request: NextRequest) {
             venueLabel: payload.venueLabel || null,
             notes: payload.notes || null,
             setlistId: payload.setlistId ?? null,
+            isPublic,
+            venueContactId: payload.venueContactId ?? null,
             recurrenceGroupId,
             recurrenceEveryDays,
             recurrenceCount: recurrenceCount > 1 ? recurrenceCount : null,
@@ -118,6 +126,7 @@ export async function POST(request: NextRequest) {
         ? `${recurrenceCount} Termine ab ${dateLabel}. Bitte trag deine Verfügbarkeit ein.`
         : `${dateLabel}${payload.venueLabel ? ` · ${payload.venueLabel}` : ""}. Bitte trag deine Verfügbarkeit ein.`,
       payload: { eventId: first.id },
+      rsvp: { eventId: first.id, startsAt: first.startsAt },
     });
 
     return json({ event: first, events }, { status: 201 });

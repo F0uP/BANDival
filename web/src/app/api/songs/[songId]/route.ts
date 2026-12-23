@@ -5,7 +5,7 @@ import { AuthError, assertSongAccess, getBandRole, requireAuthUser, writeAuditLo
 import { parseUuid } from "@/lib/api";
 import { errorResponse, json } from "@/lib/http";
 import { roleCan } from "@/lib/permissions";
-import { deleteUploadDirectory } from "@/lib/storage";
+import { moveToTrash } from "@/lib/trash";
 import { songInputSchema } from "@/lib/schemas";
 import { z } from "zod";
 import { conflictBody, currentRevision, saveDocument, type SaveOutcome } from "@/lib/merge/server";
@@ -25,6 +25,8 @@ export async function GET(request: NextRequest, context: Context) {
     const songId = parseUuid((await context.params).songId, "Song-ID");
     const { bandId } = await assertSongAccess(session.userId, songId, { allowGuest: true });
     const isGuest = (await getBandRole(session.userId, bandId)) === "guest";
+    // Revision BEFORE the content (see setlists GET): the base must never be newer than the delivered state.
+    const revision = await currentRevision("song", songId);
 
     const song = await prisma.song.findUnique({
       where: { id: songId },
@@ -53,7 +55,6 @@ export async function GET(request: NextRequest, context: Context) {
       throw new AuthError("Song nicht gefunden.", 404);
     }
 
-    const revision = await currentRevision("song", songId);
     // Guests (session musicians) see the material, not the band-internal discussion.
     return json({ song: { ...(isGuest ? { ...song, threads: [] } : song), revision } });
   } catch (error) {
@@ -88,7 +89,13 @@ export async function PATCH(request: NextRequest, context: Context) {
     if (payload.tempoBpm !== undefined) changes.tempoBpm = payload.tempoBpm;
     if (payload.durationSeconds !== undefined) changes.durationSeconds = payload.durationSeconds;
     if (payload.timeSignature !== undefined) changes.timeSignature = payload.timeSignature || null;
-    if (payload.isPublic !== undefined) changes.isPublic = payload.isPublic;
+    if (payload.isPublic !== undefined) {
+      // Publishing on the public band page is reserved for owners/admins (public.manage), like the page itself.
+      if (!roleCan(await getBandRole(session.userId, bandId), "public.manage")) {
+        throw new AuthError("Nur Owner und Admins können Songs auf der Bandseite veröffentlichen.", 403);
+      }
+      changes.isPublic = payload.isPublic;
+    }
     if (payload.spotifyUrl !== undefined) changes.spotifyUrl = payload.spotifyUrl || null;
     if (payload.notes !== undefined) changes.notes = payload.notes || null;
     if (payload.chordProText !== undefined) changes.chordProText = payload.chordProText || null;
@@ -171,13 +178,8 @@ export async function DELETE(request: NextRequest, context: Context) {
       throw new AuthError("Nur Admins oder die Person, die den Song angelegt hat, können ihn löschen.", 403);
     }
 
-    // Setlist items restrict song deletion – remove the song from all setlists first.
-    await prisma.$transaction([
-      prisma.setlistItem.deleteMany({ where: { songId } }),
-      prisma.song.delete({ where: { id: songId } }),
-    ]);
-
-    await Promise.all([deleteUploadDirectory("audio", songId), deleteUploadDirectory("songs", songId)]);
+    // Complete copy in the trash (30 days); the files stay until it is emptied.
+    const trashId = await moveToTrash({ kind: "song", ids: [songId], bandId, title: existing.title, userId: session.userId });
 
     await writeAuditLog({
       bandId,
@@ -188,7 +190,7 @@ export async function DELETE(request: NextRequest, context: Context) {
       payload: { title: existing.title },
     });
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashId });
   } catch (error) {
     return errorResponse(error, "Song konnte nicht gelöscht werden.");
   }

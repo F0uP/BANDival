@@ -105,6 +105,8 @@ export type DiscussionThread = {
 };
 
 export type SongDetail = Omit<SongListItem, "audioVersions" | "_count"> & {
+  /** Band of the song (may differ from the active band when opened via a link or notification). */
+  bandId?: string;
   /** Revision for git-like merging – sent back as `baseRevision` when saving. */
   revision?: number;
   notes: string | null;
@@ -187,7 +189,10 @@ export type SetlistItem = {
   songId: string;
   transitionNotes: string | null;
   customKeySignature: string | null;
+  customTempoBpm?: string | number | null;
   customDurationSeconds: number | null;
+  sectionLabel?: string | null;
+  breakAfterMinutes?: number | null;
   song: {
     id: string;
     title: string;
@@ -202,6 +207,7 @@ export type SetlistItem = {
 
 export type Setlist = {
   id: string;
+  bandId?: string;
   revision?: number;
   name: string;
   description: string | null;
@@ -210,6 +216,8 @@ export type Setlist = {
   updatedAt: string;
   createdAt: string;
   totalSeconds: number;
+  /** Breaks between sets (not included in totalSeconds). */
+  breakSeconds?: number;
   items: SetlistItem[];
   events: Array<{ id: string; title: string; startsAt: string; kind: EventKind; venueLabel: string | null }>;
 };
@@ -228,6 +236,25 @@ export type AvailabilitySummary = {
   total: number;
 };
 
+export type ContactKind = "venue" | "promoter" | "agency" | "other";
+
+/** Address book entry of a band. */
+export type BandContact = {
+  id: string;
+  kind: ContactKind;
+  name: string;
+  contactPerson: string | null;
+  street: string | null;
+  zip: string | null;
+  city: string | null;
+  country: string | null;
+  email: string | null;
+  phone: string | null;
+  vatId: string | null;
+  notes: string | null;
+  events?: number;
+};
+
 export type BandEvent = {
   id: string;
   bandId: string;
@@ -239,6 +266,7 @@ export type BandEvent = {
   notes: string | null;
   status: EventStatus;
   setlistId: string | null;
+  venueContactId?: string | null;
   setlist: { id: string; name: string } | null;
   recurrenceGroupId: string | null;
   availability: {
@@ -312,6 +340,7 @@ export type BandMember = {
 export type Invite = {
   id: string;
   email: string;
+  role?: BandRole;
   expiresAt: string;
   acceptedAt: string | null;
   revokedAt: string | null;
@@ -336,7 +365,8 @@ export type AppNotification = {
   type: string;
   title: string;
   body: string;
-  payload: { songId?: string; setlistId?: string; eventId?: string } | null;
+  payload: { songId?: string; setlistId?: string; eventId?: string; url?: string; conflictId?: string } | null;
+  bandId?: string | null;
   readAt: string | null;
   createdAt: string;
 };

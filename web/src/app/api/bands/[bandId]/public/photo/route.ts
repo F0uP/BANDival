@@ -18,7 +18,7 @@ export async function POST(request: NextRequest, context: Context) {
     const file = (await request.formData()).get("file");
     if (!(file instanceof File) || !isImageFile(file)) throw new HttpError("Bitte ein Bild (JPG, PNG, WebP) hochladen.", 400);
     const previous = await prisma.band.findUnique({ where: { id: bandId }, select: { pressPhotoUrl: true } });
-    const pressPhotoUrl = await saveUpload(file, "bands", bandId, { maxBytes: MAX_IMAGE_BYTES, fallbackExtension: ".jpg" });
+    const pressPhotoUrl = await saveUpload(file, "bands", bandId, { maxBytes: MAX_IMAGE_BYTES, image: true });
     await prisma.band.update({ where: { id: bandId }, data: { pressPhotoUrl } });
     await deleteUpload(previous?.pressPhotoUrl);
     return NextResponse.json({ pressPhotoUrl });

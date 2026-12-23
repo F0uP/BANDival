@@ -29,7 +29,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ ban
     const logs = await prisma.auditLog.findMany({
       where: {
         bandId,
-        ...(parsed.entityType ? { entityType: parsed.entityType } : {}),
+        // "member" covers joins (invites), leaving and role changes – they were logged under different types.
+        ...(parsed.entityType
+          ? { entityType: parsed.entityType === "member" ? { in: ["member", "band_member", "band_invite"] } : parsed.entityType }
+          : {}),
+        // Personal sign-in events are not band activity.
+        action: { notIn: ["passkey_login"] },
         ...(parsed.entityId ? { entityId: parsed.entityId } : {}),
         ...(parsed.before ? { createdAt: { lt: new Date(parsed.before) } } : {}),
       },

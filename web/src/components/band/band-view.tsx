@@ -91,7 +91,7 @@ export function BandView() {
         await api.patch(`/api/bands/${bandId}/invites/${inviteId}`, { expiresInDays: 14 });
         toast.success(t("Um 14 Tage verlängert."));
       } else {
-        const result = await api.post<{ inviteLink: string; emailSent: boolean }>(`/api/bands/${bandId}/invites/${inviteId}`);
+        const result = await api.post<{ inviteLink: string; emailSent: boolean }>(`/api/bands/${bandId}/invites/${inviteId}${action === "copy" ? "?send=0" : ""}`);
         if (action === "copy") await copy(result.inviteLink);
         else toast.success(result.emailSent ? t("Erneut gesendet.") : t("Neuer Link erstellt (kein Mailserver)."));
       }
@@ -264,14 +264,16 @@ export function BandView() {
                 <ul className="mt-2 space-y-1">
                   {visibleInvites.map((entry) => {
                     const state = inviteState(entry);
-                    const open = state.label === "Offen" || state.label === "Abgelaufen";
+                    // Compare the invite itself, not the (translated) label.
+                    const open = !entry.revokedAt && !entry.acceptedAt;
                     return (
                       <li key={entry.id} className="flex items-center gap-2 rounded-xl px-2 py-2 hover:bg-surface-2">
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm">{entry.email}</div>
                           <div className="flex items-center gap-1 text-xs text-muted">
                             <Clock className="size-3" />
-                            {entry.acceptedAt ? `angenommen ${formatRelative(entry.acceptedAt)}` : t(`gültig bis ${formatDate(entry.expiresAt)}`)}
+                            {entry.acceptedAt ? t("angenommen {0}", { 0: formatRelative(entry.acceptedAt) }) : t("gültig bis {0}", { 0: formatDate(entry.expiresAt) })}
+                            {entry.role === "guest" ? <span className="ml-1">· {t("Gast")}</span> : entry.role === "admin" ? <span className="ml-1">· {t("Admin")}</span> : null}
                           </div>
                         </div>
                         <Badge tone={state.tone}>{state.label}</Badge>

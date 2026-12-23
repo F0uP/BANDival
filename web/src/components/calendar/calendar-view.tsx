@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Avatar, Badge, Card, EmptyState, PageHeader } from "@/components/ui/display";
 import { Menu } from "@/components/ui/navigation";
 import { useConfirm, useToast } from "@/components/ui/feedback";
+import { useUndoToast } from "@/lib/client/undo";
 import { useSession } from "@/components/providers/session";
 import { AttendanceBar, AttendanceText, EventKindIcon, KIND_STYLE, RsvpButtons, SourceHint, STATUS_DOT } from "@/components/calendar/event-bits";
 import { DateFinderDialog } from "@/components/calendar/date-finder";
@@ -56,6 +57,7 @@ function EventCard({ event, overview, onEdit }: { event: BandEvent; overview: Ca
   const confirm = useConfirm();
   const toast = useToast();
   const revalidate = useRevalidate();
+  const undoToast = useUndoToast();
   const [showMembers, setShowMembers] = useState(false);
   const cancelled = event.status === "cancelled";
   const memberById = new Map(overview.members.map((member) => [member.userId, member]));
@@ -69,9 +71,9 @@ function EventCard({ event, overview, onEdit }: { event: BandEvent; overview: Ca
       scope = all ? "following" : "single";
     }
     try {
-      await api.delete(`/api/events/${event.id}?scope=${scope}`);
+      const { trashId } = await api.delete<{ trashId?: string }>(`/api/events/${event.id}?scope=${scope}`);
       await revalidate("/api/calendar/overview", "/api/events");
-      toast.success(t("Termin gelöscht."));
+      undoToast(t("Termin gelöscht."), event.bandId, trashId);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -119,7 +121,7 @@ function EventCard({ event, overview, onEdit }: { event: BandEvent; overview: Ca
       {!cancelled ? (
         <>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <RsvpButtons size="sm" value={event.availability.mine.status} onChange={(status) => void rsvp(event.id, status)} />
+            <RsvpButtons size="sm" value={event.availability.mine.status} derived={event.availability.mine.source === "calendar" || event.availability.mine.source === "day"} onChange={(status) => void rsvp(event.id, status)} />
             {event.availability.mine.source !== "event" ? <SourceHint source={event.availability.mine.source} /> : null}
           </div>
           <button type="button" onClick={() => setShowMembers((value) => !value)} className="mt-3 block w-full text-left">

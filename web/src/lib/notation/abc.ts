@@ -86,8 +86,12 @@ export function scoreToAbc(doc: ScoreDoc, options: { measuresPerLine?: number; t
 
         let token = "";
         if (piece.triplet && tripletLeft === 0) {
-          token += "(3";
-          tripletLeft = 3;
+          // Incomplete groups (or groups cut by the barline) name their real size – otherwise "(3" would
+          // squeeze the following normal notes into the triplet.
+          let size = 1;
+          while (size < 3 && measure.pieces[pieceIndex + size]?.triplet) size += 1;
+          token += size === 3 ? "(3" : `(3:2:${size}`;
+          tripletLeft = size;
         }
         if (piece.triplet) tripletLeft -= 1;
         else tripletLeft = 0;
@@ -98,7 +102,7 @@ export function scoreToAbc(doc: ScoreDoc, options: { measuresPerLine?: number; t
           if (event.staccato) token += ".";
         }
 
-        const baseTicks = piece.triplet ? (1920 / piece.duration) * (piece.dots === 1 ? 1.5 : piece.dots === 2 ? 1.75 : 1) : piece.ticks;
+        const baseTicks = (1920 / piece.duration) * (piece.dots === 1 ? 1.5 : piece.dots === 2 ? 1.75 : 1);
         const length = lengthToken(baseTicks);
 
         if (rest) {

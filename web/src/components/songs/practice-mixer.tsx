@@ -41,8 +41,14 @@ function buildGraph(element: HTMLAudioElement): Graph {
   const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new Ctor();
   const source = ctx.createMediaElementSource(element);
+  // Force a stereo signal first: the splitter interprets channels "discretely", so a mono recording (voice memo)
+  // would arrive as [M, 0] and play on the left side only. "speakers" upmixing turns mono into L = R = M.
+  const stereo = ctx.createGain();
+  stereo.channelCount = 2;
+  stereo.channelCountMode = "explicit";
+  stereo.channelInterpretation = "speakers";
   const splitter = ctx.createChannelSplitter(2);
-  source.connect(splitter);
+  source.connect(stereo).connect(splitter);
 
   // mid = (L + R) / 2
   const mid = ctx.createGain();
@@ -246,7 +252,7 @@ export function PracticeMixer({ audio }: { audio: AudioVersion }) {
         ))}
         <span className="mx-1 h-5 w-px bg-border" />
         <Repeat className="size-3.5 text-muted" />
-        <Button size="sm" variant={loop.a !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ ...current, a: position }))}>{t("A")} {loop.a !== null ? clock(loop.a) : ""}</Button>
+        <Button size="sm" variant={loop.a !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ a: position, b: current.b !== null && current.b > position ? current.b : null }))}>{t("A")} {loop.a !== null ? clock(loop.a) : ""}</Button>
         <Button size="sm" variant={loop.b !== null ? "secondary" : "ghost"} onClick={() => setLoop((current) => ({ ...current, b: current.a !== null && position > current.a ? position : null }))}>{t("B")} {loop.b !== null ? clock(loop.b) : ""}</Button>
         {loop.a !== null || loop.b !== null ? <Button size="sm" variant="ghost" onClick={() => setLoop({ a: null, b: null })}>{t("Loop aus")}</Button> : null}
         <Button size="sm" variant="ghost" icon={<RotateCcw />} className="ml-auto" onClick={() => { setMix(ORIGINAL); setRate(1); }}>{t("Zurücksetzen")}</Button>

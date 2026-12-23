@@ -75,6 +75,8 @@ export async function sendMail(args: {
   text: string;
   html?: string;
   action?: { label: string; url: string };
+  /** Additional buttons in one row before the main action (e.g. Kann / Vielleicht / Kann nicht). */
+  choices?: Array<{ label: string; url: string }>;
 }): Promise<{ sent: boolean; reason?: string }> {
   const recipients = Array.isArray(args.to) ? args.to : [args.to];
   if (recipients.length === 0) {
@@ -95,13 +97,18 @@ export async function sendMail(args: {
       ? `<p style="margin:20px 0 0"><a href="${escapeHtml(args.action.url)}" style="display:inline-block;background:#0891b2;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600">${escapeHtml(args.action.label)}</a></p>`
       : "";
 
+    const choices = args.choices?.length
+      ? `<p style="margin:16px 0 0">${args.choices.map((choice) => `<a href="${escapeHtml(choice.url)}" style="display:inline-block;margin:0 8px 8px 0;border:1px solid #d4d4d8;color:#18181b;text-decoration:none;padding:9px 16px;border-radius:10px;font-weight:600">${escapeHtml(choice.label)}</a>`).join("")}</p>`
+      : "";
+    const links = [...(args.choices ?? []), ...(args.action ? [args.action] : [])].map((link) => `${link.label}: ${link.url}`);
+
     await transport.sendMail({
       from: process.env.SMTP_FROM,
       // Use BCC for multi-recipient notifications so addresses are not exposed to each other.
       ...(recipients.length > 1 ? { bcc: recipients.join(",") } : { to: recipients[0] }),
       subject: args.subject,
-      text: args.action ? `${args.text}\n\n${args.action.label}: ${args.action.url}` : args.text,
-      html: args.html ?? renderLayout(args.subject, `${paragraphs}${action}`),
+      text: [args.text, ...links].join("\n\n"),
+      html: args.html ?? renderLayout(args.subject, `${paragraphs}${choices}${action}`),
     });
 
     return { sent: true };

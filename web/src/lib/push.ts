@@ -7,7 +7,14 @@ import { prisma } from "@/lib/prisma";
 import { allowPrivateTargets, guardedLookup, isPrivateAddress } from "@/lib/calendar-sync";
 import { getAppBaseUrl } from "@/lib/mailer";
 
-export type PushMessage = { title: string; body: string; url?: string; tag?: string };
+export type PushMessage = {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  /** One-tap answers: `url` receives POST ?s=available|maybe|unavailable (signed, see rsvp-token.ts). */
+  rsvp?: { url: string; yes: string; maybe: string; no: string; done: string };
+};
 
 let vapidPromise: Promise<{ publicKey: string; privateKey: string }> | null = null;
 
@@ -68,6 +75,14 @@ export async function sendWebPush(userIds: string[], message: PushMessage): Prom
   return delivered;
 }
 
+/** ntfy action buttons (JSON, ASCII-only because it travels in an HTTP header). */
+function ntfyActions(rsvp: NonNullable<PushMessage["rsvp"]>): string {
+  const target = `${getAppBaseUrl()}${rsvp.url}`;
+  const actions = ([["available", rsvp.yes], ["maybe", rsvp.maybe], ["unavailable", rsvp.no]] as const)
+    .map(([status, label]) => ({ action: "http", label, url: `${target}?s=${status}`, method: "POST", clear: true }));
+  return JSON.stringify(actions).replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /** Publishes a message to an ntfy topic (https://ntfy.sh or self-hosted) – used by the Android app & ntfy clients. */
 export function sendNtfy(topicUrl: string, message: PushMessage): Promise<boolean> {
   return new Promise((resolve) => {
@@ -97,6 +112,7 @@ export function sendNtfy(topicUrl: string, message: PushMessage): Promise<boolea
         Title: `=?UTF-8?B?${Buffer.from(message.title, "utf8").toString("base64")}?=`,
         Tags: "musical_note",
         ...(click ? { Click: click } : {}),
+        ...(message.rsvp ? { Actions: ntfyActions(message.rsvp) } : {}),
       },
     }, (res) => {
       res.resume();

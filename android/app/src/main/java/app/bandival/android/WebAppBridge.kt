@@ -15,6 +15,7 @@ class WebAppBridge(private val host: Host) {
         fun appVersion(): String
         fun vibrate(durationMs: Long, amplitude: Int)
         fun hasVibrator(): Boolean
+        fun saveFile(fileName: String, mimeType: String, bytes: ByteArray)
     }
 
     @JavascriptInterface
@@ -38,4 +39,16 @@ class WebAppBridge(private val host: Host) {
 
     @JavascriptInterface
     fun hasVibrator(): Boolean = host.hasVibrator()
+
+    /**
+     * Downloads the web app creates in the browser (blob:/data: URLs – score exports, recovery codes) cannot go
+     * through Android's DownloadManager; the page hands the bytes over instead (max. 25 MB).
+     */
+    @JavascriptInterface
+    fun saveDownload(fileName: String, mimeType: String, base64: String) {
+        if (base64.length > 34_000_000) return
+        val bytes = runCatching { android.util.Base64.decode(base64, android.util.Base64.DEFAULT) }.getOrNull() ?: return
+        val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120).ifBlank { "bandival-download" }
+        host.saveFile(safeName, mimeType.take(100).ifBlank { "application/octet-stream" }, bytes)
+    }
 }

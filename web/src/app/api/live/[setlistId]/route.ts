@@ -18,6 +18,8 @@ export async function GET(request: NextRequest, context: Context) {
     const setlistId = parseUuid((await context.params).setlistId, "Setlist-ID");
     await assertSetlistAccess(session.userId, setlistId, { allowGuest: true });
     const user = await prisma.appUser.findUnique({ where: { id: session.userId }, select: { displayName: true } });
+    const device = request.nextUrl.searchParams.get("device");
+    const deviceId = device && /^[A-Za-z0-9-]{8,64}$/.test(device) ? device : null;
 
     const encoder = new TextEncoder();
     let cleanup: (() => void) | null = null;
@@ -30,7 +32,7 @@ export async function GET(request: NextRequest, context: Context) {
             cleanup?.();
           }
         };
-        const unsubscribe = subscribe(setlistId, { userId: session.userId, displayName: user?.displayName ?? "?", send });
+        const unsubscribe = subscribe(setlistId, { userId: session.userId, displayName: user?.displayName ?? "?", deviceId, send });
         const heartbeat = setInterval(() => send("ping", { serverTime: Date.now() }), 20_000);
         cleanup = () => {
           clearInterval(heartbeat);
@@ -80,6 +82,8 @@ const publishSchema = z.object({
   message: z.string().trim().max(140).nullable().optional(),
   /** Leader leaves: clears the shared state. */
   end: z.boolean().optional(),
+  /** Publishing device (see LiveState.leaderDevice). */
+  deviceId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional(),
 });
 
 /** Leader publishes the current song / metronome. Guests can follow but not lead. */
@@ -98,11 +102,16 @@ export async function POST(request: NextRequest, context: Context) {
       return NextResponse.json({ ok: true });
     }
     const user = await prisma.appUser.findUnique({ where: { id: session.userId }, select: { displayName: true } });
+    // Only starting/stopping the click hands over the lead. Song changes and announcements of others update the
+    // shared song / message but keep the click leader (otherwise an announcement would "steal" the lead).
+    // Without a leading device (nobody yet, or it left) a song change takes the lead as well.
+    const takesLead = payload.metronome !== undefined || !previous || (!previous.leaderDevice && payload.message === undefined);
     const state: LiveState = {
       index: payload.index,
       songId: payload.songId,
-      leaderId: session.userId,
-      leaderName: user?.displayName ?? "Leader",
+      leaderId: takesLead ? session.userId : previous.leaderId,
+      leaderName: takesLead ? user?.displayName ?? "Leader" : previous.leaderName,
+      leaderDevice: takesLead ? payload.deviceId ?? null : previous.leaderDevice ?? null,
       metronome: payload.metronome === undefined ? previous?.metronome ?? null : payload.metronome,
       message: payload.message === undefined ? previous?.message ?? null : payload.message,
       updatedAt: Date.now(),

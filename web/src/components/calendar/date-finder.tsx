@@ -3,8 +3,9 @@
 import { useMemo, useState } from "react";
 import { CalendarPlus, Sparkles, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/client/cn";
-import { formatDateLong, formatTimeRange, WEEKDAYS_SHORT } from "@/lib/client/format";
+import { formatDateLong, fromDateKey, WEEKDAYS_SHORT } from "@/lib/client/format";
 import { useDateSuggestions } from "@/lib/client/hooks";
+import { timeInZone } from "@/lib/dates";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/display";
@@ -16,7 +17,9 @@ import { t } from "@/lib/i18n";
 
 /** "Terminfinder": suggests the dates where most band members are free. */
 export function DateFinderDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (draft: EventDraft) => void }) {
-  const { bandId, can } = useSession();
+  const { band, bandId, can } = useSession();
+  // Search, result and "Planen" all speak band time – also on a phone in another timezone.
+  const zone = band?.timezone || "Europe/Berlin";
   const [days, setDays] = useState<"14" | "28" | "56">("28");
   const [startTime, setStartTime] = useState("19:00");
   const [endTime, setEndTime] = useState("22:00");
@@ -71,8 +74,8 @@ export function DateFinderDialog({ open, onClose, onPick }: { open: boolean; onC
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       {index === 0 ? <Sparkles className="size-4 text-accent-text" /> : null}
-                      <span className="font-medium">{formatDateLong(suggestion.start)}</span>
-                      <span className="text-xs text-muted">{formatTimeRange(suggestion.start, suggestion.end)}</span>
+                      <span className="font-medium">{formatDateLong(fromDateKey(suggestion.date))}</span>
+                      <span className="text-xs text-muted">{timeInZone(new Date(suggestion.start), zone)}–{timeInZone(new Date(suggestion.end), zone)}</span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
                       <span className={suggestion.blocked === 0 ? "font-medium text-success" : "text-muted"}>{free}/{suggestion.total} {t("frei")}</span>

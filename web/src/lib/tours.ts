@@ -216,7 +216,10 @@ export async function renderTourPdf(detail: Detail, t: Translate, intl: string):
   y -= 18;
 
   const days = entriesByDay(detail, t, intl);
-  for (const key of eachDateKey(detail.tour.startsOn, detail.tour.endsOn)) {
+  // Days outside the tour period that have entries (travel day before, return after) are printed as well –
+  // the web view shows them too.
+  const dayKeys = [...new Set([...eachDateKey(detail.tour.startsOn, detail.tour.endsOn), ...days.keys()])].sort();
+  for (const key of dayKeys) {
     const entries = days.get(key) ?? [];
     ensure(40);
     page.drawLine({ start: { x: left, y: y + 12 }, end: { x: right, y: y + 12 }, thickness: 0.6, color: LINE });

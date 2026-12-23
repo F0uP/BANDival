@@ -7,7 +7,7 @@ plugins {
 }
 
 kotlin {
-    // Kotlin 2.4: kotlinOptions/jvmTarget(String) was removed in favour of the compilerOptions DSL.
+    // Since Kotlin 2.4: kotlinOptions/jvmTarget(String) was removed in favour of the compilerOptions DSL.
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
@@ -29,7 +29,10 @@ val releaseStoreFile = signingValue("ANDROID_KEYSTORE_FILE", "storeFile")
 
 android {
     namespace = "app.bandival.android"
-    compileSdk = 37
+    // Compose 1.13 needs the minor API level 37.1 (compile time only – targetSdk stays as it is).
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "app.bandival.android"

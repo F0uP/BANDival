@@ -27,9 +27,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    await prisma.bandMember.delete({
-      where: { bandId_userId: { bandId: payload.bandId, userId: session.userId } },
-    });
+    await prisma.$transaction([
+      prisma.bandMember.delete({ where: { bandId_userId: { bandId: payload.bandId, userId: session.userId } } }),
+      // Preferences are per band but not tied to the membership – remove them so no digest/reminder follows.
+      prisma.notificationPreference.deleteMany({ where: { bandId: payload.bandId, userId: session.userId } }),
+    ]);
 
     await writeAuditLog({
       bandId: payload.bandId,

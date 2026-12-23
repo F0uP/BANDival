@@ -1,6 +1,7 @@
 package app.bandival.android.live
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertisingSet
@@ -10,7 +11,11 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.ByteBuffer
@@ -26,7 +31,7 @@ import kotlin.math.roundToInt
  *   2  version (1)
  *   3  session (u16)    random per leader phone
  *   5  generation (u16) changes on every click start / tempo change – newest generation leads
- *   7  flags            bit0 running
+ *   7  flags            bit0 running, bit1 leads the songs (also without a running click)
  *   8  bpm × 10 (u16)
  *  10  beats per bar, 11 beat unit
  *  12  beat index (u16) beats since the grid start (incl. count-in), updated exactly on every beat
@@ -49,10 +54,46 @@ class StageBeacon(context: Context) {
         val setlistHash: Int,
         val songIndex: Int,
         val countInBeats: Int,
+        /** The sender leads the song changes of its setlist – with or without a running click. */
+        val leadsSongs: Boolean = false,
     )
 
+    private val appContext = context.applicationContext
     private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
     private var advertisingSet: AdvertisingSet? = null
+    private var listener: ((Payload, Long) -> Unit)? = null
+    private var receiverRegistered = false
+
+    /**
+     * Bluetooth switched off/on during a gig: the stack drops scan and advertising set silently. Pause with a
+     * visible hint and resume both automatically when Bluetooth is back.
+     */
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    scanning = false
+                    scanCallback = null
+                    advertisingSet = null
+                    starting = false
+                    _error.value = "Bluetooth ist aus – Bühnen-Funk pausiert (WLAN und Server laufen weiter)."
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    _error.value = null
+                    listener?.let { startListening(it) }
+                    pendingPayload?.let { broadcast(it) }
+                }
+            }
+        }
+    }
+
+    private fun watchBluetoothState() {
+        if (receiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(appContext, stateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+        }
+    }
     private var pendingPayload: Payload? = null
     private var scanning = false
     private var scanCallback: ScanCallback? = null
@@ -122,8 +163,14 @@ class StageBeacon(context: Context) {
     }
 
     fun startListening(onPayload: (Payload, Long) -> Unit) {
+        listener = onPayload
+        watchBluetoothState()
         if (scanning) return
-        val scanner = adapter?.bluetoothLeScanner ?: return
+        val scanner = adapter?.bluetoothLeScanner ?: run {
+            _error.value = if (adapter == null) "Dieses Gerät hat kein Bluetooth – Bühnen-Funk nicht verfügbar."
+            else "Bluetooth ist aus – Bühnen-Funk pausiert (WLAN und Server laufen weiter)."
+            return
+        }
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val bytes = result.scanRecord?.getManufacturerSpecificData(COMPANY_ID) ?: return
@@ -161,6 +208,11 @@ class StageBeacon(context: Context) {
     fun close() {
         stopBroadcast()
         stopListening()
+        listener = null
+        if (receiverRegistered) {
+            runCatching { appContext.unregisterReceiver(stateReceiver) }
+            receiverRegistered = false
+        }
     }
 
     companion object {
@@ -168,6 +220,8 @@ class StageBeacon(context: Context) {
         private const val MAGIC_0 = 'B'.code.toByte()
         private const val MAGIC_1 = 'V'.code.toByte()
         const val VERSION = 1
+        private const val FLAG_RUNNING = 1
+        private const val FLAG_SONGS = 2
         /** Typical delay between the beat and the first packet carrying it (radio + stack), subtracted by followers. */
         const val RADIO_LATENCY_MS = 6.0
 
@@ -177,7 +231,7 @@ class StageBeacon(context: Context) {
             put(VERSION.toByte())
             putShort(payload.session.toShort())
             putShort(payload.generation.toShort())
-            put((if (payload.running) 1 else 0).toByte())
+            put(((if (payload.running) FLAG_RUNNING else 0) or (if (payload.leadsSongs) FLAG_SONGS else 0)).toByte())
             putShort((payload.bpm * 10).roundToInt().coerceIn(200, 4000).toShort())
             put(payload.beatsPerBar.coerceIn(1, 16).toByte())
             put(payload.beatUnit.coerceIn(1, 16).toByte())
@@ -193,7 +247,7 @@ class StageBeacon(context: Context) {
             return Payload(
                 session = buffer.getShort(3).toInt() and 0xffff,
                 generation = buffer.getShort(5).toInt() and 0xffff,
-                running = (bytes[7].toInt() and 1) == 1,
+                running = bytes[7].toInt() and FLAG_RUNNING != 0,
                 bpm = (buffer.getShort(8).toInt() and 0xffff) / 10.0,
                 beatsPerBar = bytes[10].toInt() and 0xff,
                 beatUnit = bytes[11].toInt() and 0xff,
@@ -201,6 +255,7 @@ class StageBeacon(context: Context) {
                 setlistHash = buffer.getShort(14).toInt() and 0xffff,
                 songIndex = bytes[16].toInt() and 0xff,
                 countInBeats = bytes[17].toInt() and 0xff,
+                leadsSongs = bytes[7].toInt() and FLAG_SONGS != 0,
             )
         }
 

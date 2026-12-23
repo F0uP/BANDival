@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowUpRight, CalendarPlus, Mail, MapPin, Music2 } from "lucide-react";
 import { loadPublicBand } from "@/lib/public-band";
+import { getAppBaseUrl } from "@/lib/mailer";
 import { SOCIAL_PLATFORMS, spotifyEmbed } from "@/lib/social-links";
 import { BrandMark } from "@/components/ui/display";
 import { SocialIcon } from "@/components/public/social-icon";
@@ -125,7 +126,8 @@ export default async function PublicBandPage({ params }: Props) {
         <section>
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="type-eyebrow text-muted">{t("Konzerte")}</h2>
-            <a href={`/api/public/bands/${band.slug}/calendar`} className="inline-flex items-center gap-1.5 text-sm text-accent-text hover:underline">
+            {/* webcal:// opens the calendar app as a SUBSCRIPTION (updates automatically) instead of a one-off download. */}
+            <a href={`${getAppBaseUrl().replace(/^https?:/, "webcal:")}/api/public/bands/${band.slug}/calendar`} className="inline-flex items-center gap-1.5 text-sm text-accent-text hover:underline">
               <CalendarPlus className="size-4" /> {t("Kalender abonnieren")}
             </a>
           </div>

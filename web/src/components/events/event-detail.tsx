@@ -20,8 +20,13 @@ import { useToast } from "@/components/ui/feedback";
 import { useSession } from "@/components/providers/session";
 import { EventKindIcon } from "@/components/calendar/event-bits";
 import { t } from "@/lib/i18n";
+import { parseEuro } from "@/components/finance/invoice-shared";
 import { intlLocale } from "@/lib/i18n";
 import { GemaCard, RiderShareControls } from "@/components/events/gig-extras";
+import { AttendanceCard } from "@/components/events/attendance-card";
+import { ContactDialog } from "@/components/contacts/contacts-view";
+import { fromZonedInput, toZonedInput } from "@/lib/dates";
+import type { BandContact } from "@/lib/client/types";
 
 type Detail = {
   event: {
@@ -43,6 +48,8 @@ type Detail = {
     loadInAt: string | null;
     soundcheckAt: string | null;
     doorsAt: string | null;
+    venueContact: BandContact | null;
+    promoterContact: BandContact | null;
     setlist: { id: string; name: string; items: Array<{ song: { id: string; title: string; durationSeconds: number | null } }> } | null;
     log: { notes: string; updatedAt: string; updatedBy: { displayName: string } | null } | null;
     logSongs: Array<{ songId: string; rating: number | null; note: string | null; song: { id: string; title: string } }>;
@@ -55,17 +62,6 @@ type Detail = {
 };
 
 type PlanEntry = { song: { id: string; title: string; durationSeconds: number | null; keySignature: string | null }; score: number; reasons: string[]; minutes: number };
-
-function toLocalInput(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  const pad = (number: number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function fromLocalInput(value: string): string | null {
-  return value ? new Date(value).toISOString() : null;
-}
 
 function Stars({ value, onChange }: { value: number | null; onChange: (value: number | null) => void }) {
   return (
@@ -314,15 +310,19 @@ function GigTab({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
   const { can } = useSession();
   const toast = useToast();
   const event = detail.event;
+  const zone = detail.band?.timezone ?? "Europe/Berlin";
+  const contacts = useSWR<{ contacts: BandContact[] }>(`/api/bands/${event.bandId}/contacts`);
+  const [contactDialog, setContactDialog] = useState(false);
+  const [promoterContactId, setPromoterContactId] = useState(event.promoterContact?.id ?? "");
   const [values, setValues] = useState({
     contactName: event.contactName ?? "",
     contactEmail: event.contactEmail ?? "",
     contactPhone: event.contactPhone ?? "",
     fee: event.feeCents !== null ? (event.feeCents / 100).toFixed(2).replace(".", ",") : "",
     feeStatus: event.feeStatus ?? "open",
-    loadInAt: toLocalInput(event.loadInAt),
-    soundcheckAt: toLocalInput(event.soundcheckAt),
-    doorsAt: toLocalInput(event.doorsAt),
+    loadInAt: toZonedInput(event.loadInAt, zone),
+    soundcheckAt: toZonedInput(event.soundcheckAt, zone),
+    doorsAt: toZonedInput(event.doorsAt, zone),
     isPublic: event.isPublic,
   });
   const [saving, setSaving] = useState(false);
@@ -331,7 +331,9 @@ function GigTab({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
 
   const save = async () => {
     setSaving(true);
-    const fee = values.fee.trim() ? Math.round(Number(values.fee.replace(/\./g, "").replace(",", ".")) * 100) : null;
+    // Same parser as invoices: "350.50", "350,50" and "1.500" are all understood (dots only removed as
+    // thousands separators) – removing every dot turned 350.50 into 35 050 €.
+    const fee = values.fee.trim() ? parseEuro(values.fee) : null;
     try {
       await api.patch(`/api/events/${event.id}/details`, {
         contactName: values.contactName || null,
@@ -339,10 +341,11 @@ function GigTab({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
         contactPhone: values.contactPhone || null,
         feeCents: Number.isFinite(fee) ? fee : null,
         feeStatus: values.feeStatus,
-        loadInAt: fromLocalInput(values.loadInAt),
-        soundcheckAt: fromLocalInput(values.soundcheckAt),
-        doorsAt: fromLocalInput(values.doorsAt),
+        loadInAt: fromZonedInput(values.loadInAt, zone),
+        soundcheckAt: fromZonedInput(values.soundcheckAt, zone),
+        doorsAt: fromZonedInput(values.doorsAt, zone),
         isPublic: values.isPublic,
+        promoterContactId: promoterContactId || null,
       });
       toast.success(values.feeStatus === "paid" ? t("Gespeichert – Gage ist in der Bandkasse verbucht.") : t("Gig-Details gespeichert."));
       onSaved();
@@ -353,10 +356,35 @@ function GigTab({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
     }
   };
 
+  /** Choosing a contact fills name, e-mail and phone; the address goes onto the invoice. */
+  const chooseContact = (contact: BandContact | undefined) => {
+    setPromoterContactId(contact?.id ?? "");
+    if (contact) {
+      setValues((current) => ({
+        ...current,
+        contactName: contact.contactPerson || contact.name,
+        contactEmail: contact.email || current.contactEmail,
+        contactPhone: contact.phone || current.contactPhone,
+      }));
+    }
+  };
+  const noTimes = !values.loadInAt && !values.soundcheckAt && !values.doorsAt;
+  const fillTimes = () => {
+    const before = (hours: number) => toZonedInput(new Date(new Date(event.startsAt).getTime() - hours * 3_600_000).toISOString(), zone);
+    setValues((current) => ({ ...current, loadInAt: before(3), soundcheckAt: before(2), doorsAt: before(1) }));
+  };
+
   return (
     <div className="grid gap-6 lg:grid-cols-2">
+      <ContactDialog
+        open={contactDialog}
+        contact={null}
+        defaults={{ kind: "promoter", contactPerson: values.contactName || null, email: values.contactEmail || null, phone: values.contactPhone || null }}
+        onClose={() => setContactDialog(false)}
+        onSaved={(contact) => { void contacts.mutate(); chooseContact(contact); }}
+      />
       <Card>
-        <CardHeader title={t("Ablauf")} />
+        <CardHeader title={t("Ablauf")} action={manage && noTimes ? <Button size="sm" variant="ghost" onClick={fillTimes}>{t("Übliche Zeiten eintragen")}</Button> : null} />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <Field label={t("Load-in")}>{(id) => <Input id={id} type="datetime-local" disabled={!manage} value={values.loadInAt} onChange={(changeEvent) => set("loadInAt", changeEvent.target.value)} />}</Field>
           <Field label={t("Soundcheck")}>{(id) => <Input id={id} type="datetime-local" disabled={!manage} value={values.soundcheckAt} onChange={(changeEvent) => set("soundcheckAt", changeEvent.target.value)} />}</Field>
@@ -369,6 +397,19 @@ function GigTab({ detail, onSaved }: { detail: Detail; onSaved: () => void }) {
       <Card>
         <CardHeader title={t("Veranstalter & Gage")} />
         <div className="space-y-3">
+          {manage ? (
+            <Field label={t("Aus dem Adressbuch")} optional>
+              {(id) => (
+                <div className="flex gap-2">
+                  <Select id={id} value={promoterContactId} onChange={(changeEvent) => chooseContact(contacts.data?.contacts.find((contact) => contact.id === changeEvent.target.value))}>
+                    <option value="">{t("– nicht verknüpft –")}</option>
+                    {(contacts.data?.contacts ?? []).map((contact) => <option key={contact.id} value={contact.id}>{contact.name}{contact.city ? ` · ${contact.city}` : ""}</option>)}
+                  </Select>
+                  <Button icon={<Plus />} onClick={() => setContactDialog(true)} aria-label={t("Neuer Kontakt")} />
+                </div>
+              )}
+            </Field>
+          ) : null}
           <Field label={t("Ansprechpartner:in")}>{(id) => <Input id={id} disabled={!manage} value={values.contactName} onChange={(changeEvent) => set("contactName", changeEvent.target.value)} />}</Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={t("E-Mail")}>{(id) => <Input id={id} type="email" disabled={!manage} value={values.contactEmail} onChange={(changeEvent) => set("contactEmail", changeEvent.target.value)} />}</Field>
@@ -449,7 +490,9 @@ export function EventDetailView({ eventId }: { eventId: string }) {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{event.title}</h1>
             <p className="mt-1 text-sm text-muted">{EVENT_KIND_LABEL[event.kind]} · {formatDateLong(event.startsAt)} · {formatTimeRange(event.startsAt, event.endsAt)}</p>
-            {event.venueLabel ? <p className="mt-1 flex items-center gap-1 text-sm text-muted"><MapPin className="size-3.5" />{event.venueLabel}</p> : null}
+            {event.venueLabel ? (
+              <a href={`https://www.openstreetmap.org/search?query=${encodeURIComponent(event.venueLabel)}`} target="_blank" rel="noreferrer" className="mt-1 flex items-center gap-1 text-sm text-muted hover:text-fg"><MapPin className="size-3.5 shrink-0" />{event.venueLabel}</a>
+            ) : null}
           </div>
         </div>
         {event.setlist ? (
@@ -459,8 +502,12 @@ export function EventDetailView({ eventId }: { eventId: string }) {
           </div>
         ) : null}
       </header>
+      <AttendanceCard eventId={eventId} onChanged={() => void mutate()} />
+      {event.venueContact?.notes ? (
+        <p className="mb-6 whitespace-pre-wrap rounded-xl bg-surface-2 px-4 py-3 text-sm text-muted"><span className="font-medium text-fg">{event.venueContact.name}:</span> {event.venueContact.notes}</p>
+      ) : null}
       {tabs.length > 1 ? <Tabs className="mb-5" value={active} onChange={setTab} items={tabs} /> : null}
-      {active === "gig" ? <GigTab detail={data} onSaved={() => void mutate()} /> : null}
+      {active === "gig" ? <GigTab key={event.promoterContact?.id ?? "none"} detail={data} onSaved={() => void mutate()} /> : null}
       {active === "plan" ? <PlanTab eventId={eventId} onSaved={() => void mutate()} /> : null}
       {active === "protocol" ? <ProtocolTab key={event.log?.updatedAt ?? "new"} detail={data} onSaved={() => void mutate()} /> : null}
     </div>

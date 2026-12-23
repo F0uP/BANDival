@@ -93,8 +93,9 @@ export function PublicPageSettings() {
     form.append("file", file);
     try {
       await uploadWithProgress(`/api/bands/${bandId}/public/photo`, form, () => undefined).promise;
-      await mutate();
-      setDraft(null);
+      // Keep unsaved changes of the form (bio, links …) – only the photo comes from the server.
+      const fresh = await mutate();
+      setDraft((current) => (current && fresh ? { ...current, pressPhotoUrl: fresh.public.pressPhotoUrl } : current));
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -188,7 +189,7 @@ export function PublicPageSettings() {
           {manage ? (
             <>
               <Button size="sm" icon={<ImageUp />} onClick={() => fileRef.current?.click()}>{value.pressPhotoUrl ? t("Foto ersetzen") : t("Pressefoto")}</Button>
-              {value.pressPhotoUrl ? <Button size="sm" variant="ghost" onClick={async () => { await api.delete(`/api/bands/${bandId}/public/photo`); await mutate(); setDraft(null); }}>{t("Entfernen")}</Button> : null}
+              {value.pressPhotoUrl ? <Button size="sm" variant="ghost" onClick={async () => { await api.delete(`/api/bands/${bandId}/public/photo`); await mutate(); setDraft((current) => (current ? { ...current, pressPhotoUrl: null } : current)); }}>{t("Entfernen")}</Button> : null}
               <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void uploadPhoto(file);

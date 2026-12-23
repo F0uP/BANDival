@@ -1,6 +1,6 @@
 import { Prisma, type SongVisibility, type SongWorkflowStatus } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { AuthError } from "@/lib/auth";
+import { AuthError, requireBandMembership } from "@/lib/auth";
 import { HttpError } from "@/lib/http";
 import { deliver } from "@/lib/notifications";
 import { mergeDocument, stableStringify, type Choice, type DocConflict } from "@/lib/merge/document";
@@ -131,7 +131,7 @@ const ADAPTERS: Record<DocType, Adapter> = {
         where: { id },
         select: {
           bandId: true, name: true, description: true, instruments: true, equipment: true,
-          items: { orderBy: { position: "asc" }, select: { songId: true, transitionNotes: true, customKeySignature: true, customTempoBpm: true, customDurationSeconds: true, song: { select: { title: true } } } },
+          items: { orderBy: { position: "asc" }, select: { songId: true, transitionNotes: true, customKeySignature: true, customTempoBpm: true, customDurationSeconds: true, sectionLabel: true, breakAfterMinutes: true, song: { select: { title: true } } } },
         },
       });
       if (!setlist) return null;
@@ -158,6 +158,8 @@ const ADAPTERS: Record<DocType, Adapter> = {
             customKeySignature: item.customKeySignature,
             customTempoBpm: item.customTempoBpm === null ? null : Number(item.customTempoBpm),
             customDurationSeconds: item.customDurationSeconds,
+            sectionLabel: item.sectionLabel,
+            breakAfterMinutes: item.breakAfterMinutes,
           })),
         },
       };
@@ -176,21 +178,39 @@ const ADAPTERS: Record<DocType, Adapter> = {
           equipment: Array.isArray(state.equipment) ? state.equipment.map(String) : [],
         },
       });
-      await tx.setlistItem.deleteMany({ where: { setlistId: id } });
+      // Keep the existing rows (and their IDs) – clients, the offline outbox and /items/{itemId} address entries
+      // by ID. Rows are matched per song in order of occurrence; only removed entries are deleted.
       const rows = items.filter((item) => valid.has(String(item.songId)));
-      if (rows.length) {
-        await tx.setlistItem.createMany({
-          data: rows.map((item, index) => ({
-            setlistId: id,
-            songId: String(item.songId),
+      const existing = await tx.setlistItem.findMany({ where: { setlistId: id }, orderBy: { position: "asc" }, select: { id: true, songId: true } });
+      const available = new Map<string, string[]>();
+      for (const row of existing) available.set(row.songId, [...(available.get(row.songId) ?? []), row.id]);
+      const plan = rows.map((item, index) => {
+        const songId = String(item.songId);
+        const reuse = available.get(songId)?.shift() ?? null;
+        return {
+          reuse,
+          data: {
+            songId,
             position: index + 1,
             transitionNotes: text(item.transitionNotes),
             customKeySignature: text(item.customKeySignature),
             customTempoBpm: decimal(item.customTempoBpm),
             customDurationSeconds: int(item.customDurationSeconds),
-          })),
-        });
+            sectionLabel: text(item.sectionLabel),
+            breakAfterMinutes: int(item.breakAfterMinutes),
+          },
+        };
+      });
+      const reused = new Set(plan.map((entry) => entry.reuse).filter((value): value is string => Boolean(value)));
+      const removed = existing.filter((row) => !reused.has(row.id)).map((row) => row.id);
+      if (removed.length) await tx.setlistItem.deleteMany({ where: { id: { in: removed } } });
+      // Positions are unique per setlist – move the kept rows out of the way before renumbering.
+      if (reused.size) await tx.setlistItem.updateMany({ where: { setlistId: id }, data: { position: { increment: 1_000_000 } } });
+      for (const entry of plan) {
+        if (entry.reuse) await tx.setlistItem.update({ where: { id: entry.reuse }, data: entry.data });
       }
+      const created = plan.filter((entry) => !entry.reuse).map((entry) => ({ ...entry.data, setlistId: id }));
+      if (created.length) await tx.setlistItem.createMany({ data: created });
     },
   },
 };
@@ -351,7 +371,24 @@ export async function resolveConflict(conflictId: string, userId: string, choice
   const docType = conflict.docType as DocType;
   const loaded = await ADAPTERS[docType].load(prisma, conflict.docId);
   if (!loaded) throw new AuthError(`${DOC_LABEL[docType]} existiert nicht mehr.`, 404);
-  const result = recompute(conflict, loaded.labels, choices);
+  // Only current (non-guest) members may write into the band's documents.
+  await requireBandMembership(userId, conflict.bandId);
+  // Every decision the user was shown (conflictView computes them without choices) needs an answer.
+  const open = recompute(conflict, loaded.labels).conflicts.filter((item) => choices[item.id] === undefined);
+  if (open.length > 0) {
+    throw new HttpError(`Noch ${open.length} ${open.length === 1 ? "Stelle" : "Stellen"} offen.`, 400);
+  }
+  const decided = { ...choices };
+  let result = recompute(conflict, loaded.labels, decided);
+  // A decision can create a follow-up decision that was not shown (e.g. "keep" an item → its position).
+  // Only such follow-ups get the recommended option.
+  for (let round = 0; round < 3 && result.conflicts.length > 0; round += 1) {
+    if (result.conflicts.some((item) => decided[item.id] !== undefined)) break; // answered, but not resolvable
+    for (const item of result.conflicts) {
+      decided[item.id] = { option: (item.options.find((option) => option.recommended) ?? item.options[0]).id };
+    }
+    result = recompute(conflict, loaded.labels, decided);
+  }
   if (result.conflicts.length > 0) {
     throw new HttpError(`Noch ${result.conflicts.length} ${result.conflicts.length === 1 ? "Stelle" : "Stellen"} offen.`, 400);
   }

@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
       valid: true,
       email: invite.email,
       bandName: invite.band.name,
-      invitedBy: invite.invitedBy.displayName,
+      invitedBy: invite.invitedBy?.displayName ?? null,
       expiresAt: invite.expiresAt,
     });
   } catch (error) {

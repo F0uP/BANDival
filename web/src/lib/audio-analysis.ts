@@ -26,11 +26,22 @@ export function decodeForAnalysis(input: string, durationSeconds: number | null,
       clearTimeout(timer);
       if (code !== 0) return reject(new Error(`ffmpeg exited with ${code}`));
       const buffer = Buffer.concat(chunks, size);
-      const samples = new Float32Array(Math.floor(buffer.length / 4));
-      for (let index = 0; index < samples.length; index += 1) samples[index] = buffer.readFloatLE(index * 4);
-      resolve(samples);
+      // f32le equals the memory layout of every platform Node.js runs on; the copy guarantees the 4-byte alignment.
+      resolve(new Float32Array(new Uint8Array(buffer).buffer, 0, Math.floor(buffer.length / 4)));
     });
   });
+}
+
+/**
+ * The calculation shares its thread with every request and the live sync on stage: hand over after a few milliseconds
+ * (in one piece, 90 s of audio would stop the whole server for seconds).
+ */
+function pacer(sliceMs = 10): () => Promise<void> | undefined {
+  let since = performance.now();
+  return () => {
+    if (performance.now() - since < sliceMs) return undefined;
+    return new Promise((resolve) => setImmediate(() => { since = performance.now(); resolve(); }));
+  };
 }
 
 /** In-place iterative radix-2 FFT. */
@@ -87,28 +98,33 @@ function* spectra(samples: Float32Array, size: number, hop: number, bins = size 
     }
     fft(re, im);
     const magnitude = new Float64Array(bins);
-    for (let k = 0; k < bins; k += 1) magnitude[k] = Math.hypot(re[k], im[k]);
+    for (let k = 0; k < bins; k += 1) magnitude[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
     yield magnitude;
   }
 }
 
-export function estimateTempo(samples: Float32Array): { bpm: number; confidence: number } | null {
+export async function estimateTempo(samples: Float32Array): Promise<{ bpm: number; confidence: number } | null> {
   const size = 1024;
   const hop = 128;
   const fps = SAMPLE_RATE / hop;
   if (samples.length < SAMPLE_RATE * 6) return null;
 
   // Onset strength: positive change of the log-compressed spectrum
+  const pause = pacer();
   const flux: number[] = [];
   let levelSum = 0;
   let previous: Float64Array | null = null;
   for (const magnitude of spectra(samples, size, hop)) {
-    const compressed = magnitude.map((value) => Math.log1p(100 * value));
     let sum = 0;
-    if (previous) for (let k = 1; k < compressed.length; k += 1) sum += Math.max(0, compressed[k] - previous[k]);
+    for (let k = 0; k < magnitude.length; k += 1) {
+      const compressed = Math.log1p(100 * magnitude[k]);
+      if (previous && k > 0 && compressed > previous[k]) sum += compressed - previous[k];
+      levelSum += compressed;
+      magnitude[k] = compressed;
+    }
     flux.push(sum);
-    levelSum += compressed.reduce((total, value) => total + value, 0);
-    previous = compressed;
+    previous = magnitude;
+    await pause();
   }
   // Remove the slowly varying loudness (local mean over ~0.5 s) and keep only rises
   const radius = Math.round(fps * 0.25);
@@ -136,6 +152,7 @@ export function estimateTempo(samples: Float32Array): { bpm: number; confidence:
     let sum = 0;
     for (let index = lag; index < envelope.length; index += 1) sum += envelope[index] * envelope[index - lag];
     autocorrelation[lag] = sum / energy;
+    await pause();
   }
 
   let bestLag = 0;
@@ -184,7 +201,7 @@ function pearson(a: number[], b: number[]): number {
   return sumA && sumB ? numerator / Math.sqrt(sumA * sumB) : 0;
 }
 
-export function estimateKey(samples: Float32Array): { key: string; confidence: number } | null {
+export async function estimateKey(samples: Float32Array): Promise<{ key: string; confidence: number } | null> {
   const size = 8192;
   const hop = 4096;
   const bins = size / 2;
@@ -196,9 +213,11 @@ export function estimateKey(samples: Float32Array): { key: string; confidence: n
     const midi = 69 + 12 * Math.log2(frequency / 440);
     pitchClass[k] = ((Math.round(midi) % 12) + 12) % 12;
   }
+  const pause = pacer();
   const chroma = new Array(12).fill(0);
   let frames = 0;
   for (const magnitude of spectra(samples, size, hop, bins)) {
+    await pause();
     const frame = new Array(12).fill(0);
     for (let k = 1; k < bins; k += 1) if (pitchClass[k] >= 0) frame[pitchClass[k]] += magnitude[k];
     const total = frame.reduce((sum, value) => sum + value, 0);
@@ -225,8 +244,8 @@ export function estimateKey(samples: Float32Array): { key: string; confidence: n
 /** Analyses a stored file; returns only what is reasonably certain. */
 export async function analyseRecording(absolutePath: string, durationSeconds: number | null, onSpawn?: (child: ChildProcess) => void): Promise<{ bpm: number | null; key: string | null }> {
   const samples = await decodeForAnalysis(absolutePath, durationSeconds, onSpawn);
-  const tempo = estimateTempo(samples);
-  const key = estimateKey(samples);
+  const tempo = await estimateTempo(samples);
+  const key = await estimateKey(samples);
   return {
     bpm: tempo && tempo.confidence >= 0.5 ? tempo.bpm : null,
     key: key?.key ?? null,

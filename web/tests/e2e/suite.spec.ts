@@ -187,7 +187,9 @@ test.describe("public band page & live sync", () => {
 
     const song = await user.api.json<{ song: { id: string } }>(user.api.post("/api/songs", { bandId: user.bandId, title: "Single", isPublic: true }), 201);
     await user.api.json(user.api.post("/api/songs", { bandId: user.bandId, title: "Unreleased" }), 201);
-    await user.api.json(user.api.post("/api/events", { bandId: user.bandId, title: "Release Show", kind: "gig", startsAt: `${dateKeyInDays(10)}T19:00:00.000Z` }), 201);
+    await user.api.json(user.api.post("/api/events", { bandId: user.bandId, title: "Release Show", kind: "gig", isPublic: true, startsAt: `${dateKeyInDays(10)}T19:00:00.000Z` }), 201);
+    // New gigs are private unless marked public.
+    await user.api.json(user.api.post("/api/events", { bandId: user.bandId, title: "Private Party", kind: "gig", startsAt: `${dateKeyInDays(12)}T19:00:00.000Z` }), 201);
     await user.api.json(user.api.patch(`/api/bands/${user.bandId}/public`, { publicEnabled: true, bio: "Laut & schön", links: [{ label: "Instagram", url: "https://instagram.com/x" }] }));
     await user.api.json(user.api.patch(`/api/bands/${user.bandId}/public`, { links: [{ label: "bad", url: "javascript:alert(1)" }] }), 400);
 

@@ -20,8 +20,32 @@ export function authSecret(): string {
   return value;
 }
 
+/**
+ * Previous secret during a rotation (AUTH_SECRET_PREVIOUS). Sessions, invites and links signed with it become
+ * invalid, but encrypted 2FA keys and recovery codes stay usable and are re-encrypted on the next login.
+ */
+export function previousAuthSecret(): string | null {
+  const value = process.env.AUTH_SECRET_PREVIOUS?.trim();
+  return value && value.length >= MIN_SECRET_LENGTH && value !== process.env.AUTH_SECRET ? value : null;
+}
+
+function keyFrom(secret: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", secret, "bandival", "secret-box:v1", 32));
+}
+
 function encryptionKey(): Buffer {
-  return Buffer.from(hkdfSync("sha256", authSecret(), "bandival", "secret-box:v1", 32));
+  return keyFrom(authSecret());
+}
+
+function decryptWith(key: Buffer, stored: string): string | null {
+  try {
+    const raw = Buffer.from(stored.slice(PREFIX.length), "base64url");
+    const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
 }
 
 /** Encrypts a secret for storage in the database. */
@@ -34,16 +58,21 @@ export function sealSecret(plain: string): string {
 
 /** Decrypts a stored secret; legacy plaintext values are returned as they are. Null if it cannot be decrypted. */
 export function openSecret(stored: string | null | undefined): string | null {
+  return openSecretRotating(stored)?.value ?? null;
+}
+
+/**
+ * Like openSecret, but also tries AUTH_SECRET_PREVIOUS. `needsReseal` is true for plaintext legacy values and
+ * values encrypted with the previous secret – callers should store sealSecret(value) again.
+ */
+export function openSecretRotating(stored: string | null | undefined): { value: string; needsReseal: boolean } | null {
   if (!stored) return null;
-  if (!stored.startsWith(PREFIX)) return stored;
-  try {
-    const raw = Buffer.from(stored.slice(PREFIX.length), "base64url");
-    const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), raw.subarray(0, 12));
-    decipher.setAuthTag(raw.subarray(12, 28));
-    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
-  } catch {
-    return null;
-  }
+  if (!stored.startsWith(PREFIX)) return { value: stored, needsReseal: true };
+  const current = decryptWith(encryptionKey(), stored);
+  if (current !== null) return { value: current, needsReseal: false };
+  const previous = previousAuthSecret();
+  const old = previous ? decryptWith(keyFrom(previous), stored) : null;
+  return old !== null ? { value: old, needsReseal: true } : null;
 }
 
 export function isSealed(stored: string | null | undefined): boolean {

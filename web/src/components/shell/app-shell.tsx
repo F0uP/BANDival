@@ -22,6 +22,7 @@ import { NotificationsButton } from "@/components/shell/notifications";
 import { isActive, navFor, type NavItem } from "@/components/shell/nav";
 import { VerifyEmailGate } from "@/components/auth/verify-email-gate";
 import { t } from "@/lib/i18n";
+import { useAutoOfflinePreload } from "@/lib/client/offline-preload";
 
 const THEME_ICON: Record<ThemeMode, ReactNode> = {
   system: <Monitor />,
@@ -238,6 +239,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const refreshConflicts = conflicts.mutate;
   const outboxCount = useOutboxCount();
   useOutboxSync();
+  useAutoOfflinePreload(me && !me.emailVerificationRequired && band?.role !== "guest" ? band?.id ?? null : null);
   useEffect(() => {
     const onConflict = () => void refreshConflicts();
     window.addEventListener(CONFLICT_EVENT, onConflict);

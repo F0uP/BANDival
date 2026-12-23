@@ -7,7 +7,6 @@ import {
   midiNumber,
   parseMeter,
   playbackNotes,
-  transposePitch,
   type BaseDuration,
   type DrumSound,
   type ScoreDoc,
@@ -147,7 +146,8 @@ export function scoreToMusicXml(doc: ScoreDoc, title: string): string {
         }
       } else {
         for (const pitch of event.pitches) {
-          const sounding = octaveShift ? transposePitch(pitch, -12, pitch.alter < 0) : pitch;
+          // Octave clef: only the octave changes – spelling (E#, B#, Cb …) must stay as written.
+          const sounding = octaveShift ? { ...pitch, octave: pitch.octave - 1 } : pitch;
           heads.push(`<pitch><step>${sounding.step}</step>${sounding.alter ? `<alter>${sounding.alter}</alter>` : ""}<octave>${sounding.octave}</octave></pitch>`);
         }
       }

@@ -30,6 +30,7 @@ services:
       NEXT_TELEMETRY_DISABLED: "1"
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/bandival?schema=public
       AUTH_SECRET: ${AUTH_SECRET}
+      AUTH_SECRET_PREVIOUS: ${AUTH_SECRET_PREVIOUS:-}
       APP_BASE_URL: ${APP_BASE_URL:-https://bandival.example.com}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Berlin}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
@@ -71,11 +72,15 @@ services:
       LANDING_PAGE: ${LANDING_PAGE:-true}
       INSTANCE_ADMIN_EMAILS: ${INSTANCE_ADMIN_EMAILS:-}
       ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256:-}
+      # Address suggestions for venues via OpenStreetMap ("off" = never contact it)
+      GEOCODING: ${GEOCODING:-on}
     ports:
-      - "${APP_PORT:-3000}:${APP_PORT:-3000}"
+      # Docker publishes ports past ufw/firewalld. Behind a reverse proxy on the same host set APP_BIND=127.0.0.1 –
+      # otherwise the app is reachable without the proxy (no HTTPS, forged X-Forwarded-For headers).
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:${APP_PORT:-3000}"
     volumes:
-      - uploads_data:/app/public/uploads
-      - exports_data:/app/public/exports
+      # Uploads must NOT live below /app/public (Next.js would serve them without permission checks).
+      - uploads_data:/app/data/uploads
       - backups_data:/app/backups
     read_only: true
     tmpfs:
@@ -117,8 +122,6 @@ volumes:
     name: bandival_db_data
   uploads_data:
     name: bandival_uploads_data
-  exports_data:
-    name: bandival_exports_data
   backups_data:
     name: bandival_backups_data
   stems_work:

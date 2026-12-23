@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isDisguisedUploadPath } from "@/lib/upload-path";
 
 const SESSION_COOKIE_NAME = "bandival_session";
 const CSRF_COOKIE_NAME = "bandival_csrf";
@@ -20,10 +21,12 @@ const PUBLIC_API_PREFIXES = [
   "/api/push/vapid",
   "/api/band-invites/preview",
   "/api/calendar/feed/",
+  // Signed one-tap answers from push, ntfy and e-mail.
+  "/api/rsvp",
 ];
 
 /** Unsafe-method routes exempt from the CSRF double-submit check (token-authenticated, no cookies). */
-const CSRF_EXEMPT_PREFIXES = ["/api/auth/csrf"];
+const CSRF_EXEMPT_PREFIXES = ["/api/auth/csrf", "/api/rsvp"];
 
 function isUnsafeMethod(method: string): boolean {
   return !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
@@ -59,7 +62,8 @@ function contentSecurityPolicy(nonce: string, https: boolean): string {
     "media-src 'self' blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
-    "frame-src 'self' https://open.spotify.com",
+    // Spotify player and YouTube reference videos (privacy-enhanced domain), both only after consent.
+    "frame-src 'self' https://open.spotify.com https://www.youtube-nocookie.com",
     "worker-src 'self' blob:",
     "manifest-src 'self'",
     "object-src 'none'",
@@ -89,6 +93,9 @@ function page(request: NextRequest): NextResponse {
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (isDisguisedUploadPath(pathname)) {
+    return NextResponse.json({ error: "Datei nicht gefunden." }, { status: 404 });
+  }
   const hasSession = Boolean(request.cookies.get(SESSION_COOKIE_NAME)?.value);
 
   if (!pathname.startsWith("/api")) {

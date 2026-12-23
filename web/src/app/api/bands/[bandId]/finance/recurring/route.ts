@@ -10,6 +10,8 @@ const schema = z.object({
   category: z.string().trim().min(1).max(60),
   description: z.string().trim().min(1).max(300),
   dayOfMonth: z.number().int().min(1).max(31),
+  /** First month to book ("YYYY-MM") – the "Erste Buchung" date of the dialog. */
+  startMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).nullable().optional(),
 });
 
 /** Standing orders (e.g. rehearsal room rent) – booked monthly by the scheduler. */

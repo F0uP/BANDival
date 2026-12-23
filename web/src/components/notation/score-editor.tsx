@@ -225,19 +225,29 @@ export function ScoreEditor({ title, initial, saveState, readOnly = false, onCha
 
   useEffect(() => () => playerRef.current?.stop(), []);
 
+  /**
+   * Like MuseScore: right after typing a note, duration/dot/triplet keys set the value for the NEXT note.
+   * Only a note selected on purpose (click, arrow keys) is changed.
+   */
+  const justTyped = useRef(false);
+  const editsSelection = () => Boolean(event) && !justTyped.current;
   const setDuration = (duration: BaseDuration) => {
     setInput((current) => ({ ...current, duration }));
-    if (event) apply(updateEvent(doc, selected, () => ({ duration })), true);
+    if (editsSelection()) apply(updateEvent(doc, selected, () => ({ duration })), true);
   };
   const toggleDot = () => {
-    const dots = ((event ? event.dots : input.dots) === 1 ? 0 : 1) as 0 | 1;
+    const dots = ((editsSelection() && event ? event.dots : input.dots) === 1 ? 0 : 1) as 0 | 1;
     setInput((current) => ({ ...current, dots }));
-    if (event) apply(updateEvent(doc, selected, () => ({ dots })));
+    if (editsSelection()) apply(updateEvent(doc, selected, () => ({ dots })));
   };
   const toggleTriplet = () => {
-    const triplet = !(event ? event.triplet : input.triplet);
+    const triplet = !(editsSelection() && event ? event.triplet : input.triplet);
     setInput((current) => ({ ...current, triplet }));
-    if (event) apply(updateEvent(doc, selected, () => ({ triplet: triplet || undefined })));
+    if (editsSelection()) apply(updateEvent(doc, selected, () => ({ triplet: triplet || undefined })));
+  };
+  const selectOnPurpose = (index: number | null) => {
+    justTyped.current = false;
+    setSelected(index);
   };
 
   const openText = (kind: "chord" | "lyric") => {
@@ -274,11 +284,11 @@ export function ScoreEditor({ title, initial, saveState, readOnly = false, onCha
       if (mod && lower === "l") { keyEvent.preventDefault(); openText("lyric"); return; }
       if (mod && key === "3") { keyEvent.preventDefault(); toggleTriplet(); return; }
       if (key === " ") { keyEvent.preventDefault(); play(); return; }
-      if (key === "ArrowLeft") { keyEvent.preventDefault(); setSelected((index) => (index === null ? doc.events.length - 1 : Math.max(0, index - 1))); return; }
-      if (key === "ArrowRight") { keyEvent.preventDefault(); setSelected((index) => (index === null ? 0 : Math.min(doc.events.length - 1, index + 1))); return; }
-      if (key === "Home") { keyEvent.preventDefault(); setSelected(doc.events.length ? 0 : null); return; }
-      if (key === "End") { keyEvent.preventDefault(); setSelected(doc.events.length ? doc.events.length - 1 : null); return; }
-      if (key === "Escape") { setSelected(null); return; }
+      if (key === "ArrowLeft") { keyEvent.preventDefault(); justTyped.current = false; setSelected((index) => (index === null ? doc.events.length - 1 : Math.max(0, index - 1))); return; }
+      if (key === "ArrowRight") { keyEvent.preventDefault(); justTyped.current = false; setSelected((index) => (index === null ? 0 : Math.min(doc.events.length - 1, index + 1))); return; }
+      if (key === "Home") { keyEvent.preventDefault(); selectOnPurpose(doc.events.length ? 0 : null); return; }
+      if (key === "End") { keyEvent.preventDefault(); selectOnPurpose(doc.events.length ? doc.events.length - 1 : null); return; }
+      if (key === "Escape") { selectOnPurpose(null); return; }
       if (mod) return;
 
       if (key === "ArrowUp" || key === "ArrowDown") {
@@ -289,17 +299,18 @@ export function ScoreEditor({ title, initial, saveState, readOnly = false, onCha
       if (key === "Delete" || key === "Backspace") { keyEvent.preventDefault(); apply(deleteEvent(doc, selected)); return; }
       if (key === ".") { toggleDot(); return; }
       if (key === "+") { apply(updateEvent(doc, selected, (current) => ({ tie: current.tie ? undefined : true }))); return; }
-      if (key === "0") { apply(insertRest(doc, selected, input)); return; }
+      if (key === "0") { apply(insertRest(doc, selected, input)); justTyped.current = true; return; }
       if (DURATION_KEYS[key]) { setDuration(DURATION_KEYS[key]); return; }
 
       if (drums) {
         const drum = DRUM_ORDER.find((entry) => DRUMS[entry].key === lower);
-        if (drum) { keyEvent.preventDefault(); apply(insertDrum(doc, selected, input, drum, keyEvent.shiftKey || chordMode), true); }
+        if (drum) { keyEvent.preventDefault(); apply(insertDrum(doc, selected, input, drum, keyEvent.shiftKey || chordMode), true); justTyped.current = true; }
         return;
       }
       if (/^[a-g]$/.test(lower)) {
         keyEvent.preventDefault();
         apply(typeStep(doc, selected, input, lower.toUpperCase() as Step, keyEvent.shiftKey || chordMode), true);
+        justTyped.current = true;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -411,7 +422,7 @@ export function ScoreEditor({ title, initial, saveState, readOnly = false, onCha
           </Select>
           <label className="flex items-center gap-1.5">
             <span className="text-muted">♩=</span>
-            <Input type="number" min={20} max={400} value={doc.tempo} onChange={(changeEvent) => changeSettings({ tempo: Math.min(400, Math.max(20, Number(changeEvent.target.value) || 100)) })} className="h-9 w-20" aria-label={t("Tempo")} />
+            <TempoInput value={doc.tempo} onCommit={(tempo) => changeSettings({ tempo })} />
           </label>
           {(doc.instrument === "guitar" || doc.instrument === "bass") ? (
             <label className="flex items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-surface-2">
@@ -504,7 +515,7 @@ export function ScoreEditor({ title, initial, saveState, readOnly = false, onCha
       {/* Score */}
       <div className="print-area flex-1 rounded-2xl border border-border bg-surface p-3 sm:p-5">
         <p className="mb-1 hidden text-center text-xl font-semibold print:block">{title}</p>
-        <ScoreRenderer doc={doc} selected={readOnly ? null : selected} playing={playing} onSelect={readOnly ? undefined : setSelected} />
+        <ScoreRenderer doc={doc} selected={readOnly ? null : selected} playing={playing} onSelect={readOnly ? undefined : selectOnPurpose} />
         {doc.events.length === 0 && !readOnly ? (
           <p className="no-print mt-2 text-center text-sm text-muted">
             {drums ? t("Tippe auf die Pads oder nutze K, S, H … um einen Beat zu schreiben.") : t("Tippe Notennamen (A – G) oder nutze die Klaviatur unten.")}
@@ -557,4 +568,35 @@ export function newScoreFor(instrument: InstrumentId, song: { keySignature?: str
     tempo: Number(song.tempoBpm) || 100,
     meter: song.timeSignature ?? "4/4",
   });
+}
+
+/** Free typing ("9" on the way to "96" is allowed); clamped to 20–400 and committed on blur/Enter – one undo step. */
+function TempoInput({ value, onCommit }: { value: number; onCommit: (tempo: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+  const shown = focused ? draft : String(value);
+  const commitDraft = () => {
+    const tempo = Math.round(Number(draft));
+    if (Number.isFinite(tempo) && tempo > 0) {
+      const clamped = Math.min(400, Math.max(20, tempo));
+      if (clamped !== value) onCommit(clamped);
+      setDraft(String(clamped));
+    } else {
+      setDraft(String(value));
+    }
+  };
+  return (
+    <Input
+      type="number"
+      min={20}
+      max={400}
+      value={shown}
+      onFocus={() => { setDraft(String(value)); setFocused(true); }}
+      onChange={(changeEvent) => setDraft(changeEvent.target.value)}
+      onBlur={() => { commitDraft(); setFocused(false); }}
+      onKeyDown={(keyEvent) => { if (keyEvent.key === "Enter") (keyEvent.target as HTMLInputElement).blur(); }}
+      className="h-9 w-20"
+      aria-label={t("Tempo")}
+    />
+  );
 }

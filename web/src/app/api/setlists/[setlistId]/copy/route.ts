@@ -39,6 +39,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ se
             customKeySignature: item.customKeySignature,
             customTempoBpm: item.customTempoBpm,
             customDurationSeconds: item.customDurationSeconds,
+            sectionLabel: item.sectionLabel,
+            breakAfterMinutes: item.breakAfterMinutes,
           })),
         },
       },

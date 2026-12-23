@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hand, ListMusic, Maximize, Megaphone, Minimize, Minus, MessageSquareText,
   Pause, Play, Plus, Radio, SlidersHorizontal, Timer, Vibrate, Volume2, VolumeX, X, Zap,
@@ -9,10 +9,11 @@ import {
 import { cn } from "@/lib/client/cn";
 import { formatDuration, formatTotalDuration } from "@/lib/client/format";
 import { useRehearsalNotes, useSetlist, useSong, useSongParts, useSongScores } from "@/lib/client/hooks";
-import { transposeKey } from "@/lib/client/music";
+import { semitonesBetween, transposeKey } from "@/lib/client/music";
+import { partFor } from "@/lib/client/my-part";
 import { meterForMetronome, sharedMetronome, type MetronomeConfig } from "@/lib/client/live-metronome";
 import { pulseHub } from "@/lib/client/pulse";
-import { useLiveSync, type LiveState } from "@/lib/client/live-sync";
+import { liveDeviceId, useLiveSync, type LiveState } from "@/lib/client/live-sync";
 import { sanitizeScore } from "@/lib/notation/model";
 import { Dialog } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/navigation";
@@ -20,6 +21,7 @@ import { useSession } from "@/components/providers/session";
 import { ChordSheet, LyricsText } from "@/components/songs/chord-sheet";
 import { PartView } from "@/components/songs/song-parts";
 import { ScoreRenderer } from "@/components/notation/score-renderer";
+import { preloadSetlist, useOfflineReadyAt } from "@/lib/client/offline-preload";
 import { PulsePanel, usePulse } from "@/components/live/pulse-panel";
 import { t } from "@/lib/i18n";
 import { intlLocale } from "@/lib/i18n";
@@ -105,12 +107,59 @@ function clock(ms: number): string {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
 }
 
+type StageSession = {
+  songId: string | null;
+  index: number;
+  setStartedAt: number | null;
+  songStartedAt: number;
+  transposeBySong: Record<string, number>;
+  bpmBySong: Record<string, number>;
+};
+
+/** A gig lasts a few hours – older sessions start from the top again. */
+const SESSION_MAX_AGE_MS = 6 * 3_600_000;
+const sessionKey = (setlistId: string) => `bandival.stage.session.${setlistId}`;
+
+function readStageSession(setlistId: string): StageSession | null {
+  try {
+    const stored = JSON.parse(localStorage.getItem(sessionKey(setlistId)) ?? "null") as (StageSession & { savedAt: number }) | null;
+    return stored && Date.now() - stored.savedAt < SESSION_MAX_AGE_MS ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStageSession(setlistId: string, session: StageSession) {
+  try {
+    localStorage.setItem(sessionKey(setlistId), JSON.stringify({ ...session, savedAt: Date.now() }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Gig version tempo of the setlist entry wins over the song tempo. */
+function itemBpm(item: { customTempoBpm?: string | number | null; song: { tempoBpm: string | number | null } } | undefined): number {
+  return item ? Number(item.customTempoBpm) || Number(item.song.tempoBpm) || 0 : 0;
+}
+
+const noSubscription = () => () => undefined;
+
+/**
+ * Position, timers and settings live on this device only. The server cannot know them, so the stage is rendered
+ * in the browser – otherwise React keeps the server's attributes (e.g. a disabled back button) after a reload.
+ */
 export function StageMode({ setlistId }: { setlistId: string }) {
-  const { band, me } = useSession();
+  const inBrowser = useSyncExternalStore(noSubscription, () => true, () => false);
+  return inBrowser ? <StageScreen setlistId={setlistId} /> : <div className="h-dvh bg-bg" aria-busy="true" />;
+}
+
+function StageScreen({ setlistId }: { setlistId: string }) {
+  const { band } = useSession();
   const { data } = useSetlist(setlistId);
   const notes = useRehearsalNotes(band?.role === "guest" ? null : setlistId);
   const items = useMemo(() => data?.setlist.items ?? [], [data]);
-  const [index, setIndex] = useState(0);
+  const [session] = useState(() => readStageSession(setlistId));
+  const [index, setIndex] = useState(session?.index ?? 0);
   const current = items[Math.min(index, Math.max(0, items.length - 1))];
   const next = items[index + 1];
   const afterNext = items[index + 2];
@@ -119,8 +168,8 @@ export function StageMode({ setlistId }: { setlistId: string }) {
   const scores = useSongScores(current?.song.id ?? null);
   const parts = useSongParts(current?.song.id ?? null);
 
-  const [transposeBySong, setTransposeBySong] = useState<Record<string, number>>({});
-  const [bpmBySong, setBpmBySong] = useState<Record<string, number>>({});
+  const [transposeBySong, setTransposeBySong] = useState<Record<string, number>>(session?.transposeBySong ?? {});
+  const [bpmBySong, setBpmBySong] = useState<Record<string, number>>(session?.bpmBySong ?? {});
   const [fontSize, setFontSize] = useState(() => readPref("fontSize", 24));
   const [view, setView] = useState<View>("chords");
   const [myPart, setMyPart] = useState<string>(() => readPref("part", ""));
@@ -138,8 +187,8 @@ export function StageMode({ setlistId }: { setlistId: string }) {
   const [flashEnabled, setFlashEnabled] = useState(() => readPref("flash", true));
   const [beat, setBeat] = useState<{ beat: number; accent: boolean; countIn: boolean } | null>(null);
   const [flash, setFlash] = useState<"accent" | "beat" | null>(null);
-  const [setStartedAt, setSetStartedAt] = useState<number | null>(null);
-  const [songStartedAt, setSongStartedAt] = useState(() => Date.now());
+  const [setStartedAt, setSetStartedAt] = useState<number | null>(session?.setStartedAt ?? null);
+  const [songStartedAt, setSongStartedAt] = useState(() => session?.songStartedAt ?? Date.now());
   const [leading, setLeading] = useState(false);
   const [followingKey, setFollowingKey] = useState<string | null>(null);
   const [ignoredKey, setIgnoredKey] = useState<string | null>(null);
@@ -173,26 +222,22 @@ export function StageMode({ setlistId }: { setlistId: string }) {
     sharedMetronome().outputDelayMs = outputDelay;
   }, [outputDelay]);
 
-  // Offline: load every lead sheet, part and score of the setlist into the offline cache (service worker).
-  const [offlineReady, setOfflineReady] = useState(false);
+  // Offline: store everything this setlist needs (also happens automatically for events within 72 h).
+  const offlineReady = useOfflineReadyAt(setlistId) !== null;
+  const loaded = items.length > 0;
   useEffect(() => {
-    if (items.length === 0) return;
-    let cancelled = false;
-    void Promise.allSettled(items.flatMap((item) => [
-      fetch(`/api/songs/${item.song.id}`, { credentials: "same-origin" }),
-      fetch(`/api/songs/${item.song.id}/parts`, { credentials: "same-origin" }),
-      fetch(`/api/songs/${item.song.id}/scores`, { credentials: "same-origin" }),
-    ])).then((results) => {
-      if (!cancelled) setOfflineReady(results.every((result) => result.status === "fulfilled"));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [items]);
+    if (loaded) void preloadSetlist(setlistId);
+  }, [loaded, setlistId]);
+
+  // After a reload, crash or accidental exit: continue at the same song with running timers and own settings.
+  useEffect(() => {
+    if (!loaded) return;
+    writeStageSession(setlistId, { songId: current?.song.id ?? null, index, setStartedAt, songStartedAt, transposeBySong, bpmBySong });
+  }, [bpmBySong, current?.song.id, index, loaded, setStartedAt, setlistId, songStartedAt, transposeBySong]);
 
   /* ---------- Metronome ---------- */
 
-  const songBpm = current ? bpmBySong[current.song.id] ?? (Number(current.song.tempoBpm) || 0) : 0;
+  const songBpm = current ? bpmBySong[current.song.id] ?? itemBpm(current) : 0;
   const bpm = songBpm || 100;
   const meter = meterForMetronome(song.data?.song.timeSignature ?? null);
 
@@ -227,15 +272,30 @@ export function StageMode({ setlistId }: { setlistId: string }) {
     pulseHub.stop();
   }, []);
 
+  // Refs for the exit handler (runs outside of React's render cycle).
+  const exitRef = useRef<{ leading: boolean; index: number; songId: string | null }>({ leading: false, index: 0, songId: null });
+
   const metronomeLiveState = (config: MetronomeConfig, grid: number): LiveState["metronome"] => ({
     running: true, bpm: config.bpm, beatsPerBar: config.beatsPerBar, beatUnit: config.beatUnit, countInBars: config.countInBars, gridStartEpochMs: grid,
   });
 
   /* Whoever starts the click leads; everybody else follows automatically (server sync – the Android app also syncs offline). */
   const live = useLiveSync(setlistId, true, (state: LiveState | null, offset: number) => {
-    if (!state || (state.leaderId === me?.userId && leading)) return;
     const engine = sharedMetronome();
-    if (!state.metronome?.running) {
+    const ownDevice = Boolean(state?.leaderDevice) && state?.leaderDevice === liveDeviceId();
+    // Song changes are followed with and without a running click (not from our own device).
+    if (state && followSongs && !ownDevice) {
+      const target = state.songId ? items.findIndex((item) => item.song.id === state.songId) : state.index;
+      if (target >= 0 && target !== index) {
+        setIndex(target);
+        setScrolling(false);
+        setSongStartedAt(Date.now());
+        scrollRef.current?.scrollTo({ top: 0 });
+      }
+    }
+    if (ownDevice && leading) return;
+    // No state (room cleared) or no running click: a followed click stops.
+    if (!state?.metronome?.running) {
       if (followingKey) {
         engine.stop();
         pulseHub.stop();
@@ -244,9 +304,9 @@ export function StageMode({ setlistId }: { setlistId: string }) {
       }
       return;
     }
-    if (state.leaderId === me?.userId) return;
+    if (ownDevice) return;
     if (leading) setLeading(false); // someone else started a newer click – they lead now
-    const key = `${state.leaderId}:${Math.round(state.metronome.gridStartEpochMs)}:${state.metronome.bpm}`;
+    const key = `${state.leaderDevice ?? state.leaderId}:${Math.round(state.metronome.gridStartEpochMs)}:${state.metronome.bpm}`;
     if (!autoFollow || key === ignoredKey) return;
     const localGrid = state.metronome.gridStartEpochMs - offset;
     if (key !== followingKey || !engine.running) {
@@ -260,22 +320,38 @@ export function StageMode({ setlistId }: { setlistId: string }) {
         countInBars: state.metronome.countInBars,
       };
       engine.start(config, localGrid);
-      pulseHub.start(config, Math.max(Date.now(), localGrid), current?.song.title);
+      // A wearable joining a running grid starts on the next downbeat, without a second count-in.
+      const now = Date.now();
+      const period = 60_000 / config.bpm;
+      if (localGrid < now) {
+        const bars = Math.ceil((now - localGrid) / period / config.beatsPerBar);
+        pulseHub.start({ ...config, countInBars: 0 }, localGrid + bars * config.beatsPerBar * period, current?.song.title);
+      } else {
+        pulseHub.start(config, localGrid, current?.song.title);
+      }
       setMetronomeOn(true);
       setFollowingKey(key);
     } else if (Math.abs(engine.gridStartEpochMs - localGrid) > 3) {
       engine.align(localGrid);
     }
-    if (followSongs) {
-      const target = state.songId ? items.findIndex((item) => item.song.id === state.songId) : state.index;
-      if (target >= 0 && target !== index) {
-        setIndex(target);
-        setScrolling(false);
-        setSongStartedAt(Date.now());
-        scrollRef.current?.scrollTo({ top: 0 });
-      }
-    }
   });
+
+  // Leader leaves (closes the live mode, the tab or the app): stop the click for everybody instead of leaving
+  // a "ghost click" running. The server additionally stops it if the connection simply drops.
+  useEffect(() => {
+    exitRef.current = { leading, index, songId: items[index]?.song.id ?? null };
+  }, [index, items, leading]);
+  useEffect(() => {
+    const onExit = () => {
+      if (exitRef.current.leading) live.publishOnExit({ index: exitRef.current.index, songId: exitRef.current.songId, metronome: null });
+    };
+    window.addEventListener("pagehide", onExit);
+    return () => {
+      window.removeEventListener("pagehide", onExit);
+      onExit();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- publishOnExit is stable per setlist
+  }, [setlistId]);
 
   const publishLive = useCallback((nextIndex: number, metronome: LiveState["metronome"] | undefined, message?: string | null) => {
     void live.publish({ index: nextIndex, songId: items[nextIndex]?.song.id ?? null, metronome, message });
@@ -344,6 +420,10 @@ export function StageMode({ setlistId }: { setlistId: string }) {
 
   /* ---------- Navigation ---------- */
 
+  // Song changes are shared without a running click, too: this device leads the songs as long as no OTHER device
+  // does. Everybody else can browse ahead without pulling the band along.
+  const leadsSongs = !live.remote?.leaderDevice || live.remote.leaderDevice === live.deviceId;
+
   const goTo = useCallback((target: number) => {
     if (items.length === 0) return;
     const clamped = Math.max(0, Math.min(items.length - 1, target));
@@ -356,7 +436,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
     if (followingKey) return; // followers may look ahead – the leader's click keeps running
 
     const nextItem = items[clamped];
-    const nextBpm = nextItem ? bpmBySong[nextItem.song.id] ?? (Number(nextItem.song.tempoBpm) || 0) : 0;
+    const nextBpm = nextItem ? bpmBySong[nextItem.song.id] ?? itemBpm(nextItem) : 0;
     if (autoStart && nextItem && nextBpm) {
       lead(metronomeConfig({ bpm: nextBpm, ...meterForMetronome(nextItem.song.timeSignature ?? null) }), clamped, nextItem.song.title);
     } else if (sharedMetronome().running) {
@@ -365,10 +445,10 @@ export function StageMode({ setlistId }: { setlistId: string }) {
         setLeading(false);
         publishLive(clamped, null);
       }
-    } else if (leading) {
+    } else if (leadsSongs) {
       publishLive(clamped, undefined);
     }
-  }, [autoStart, bpmBySong, followingKey, index, items, lead, leading, metronomeConfig, publishLive, stopMetronome]);
+  }, [autoStart, bpmBySong, followingKey, index, items, lead, leading, leadsSongs, metronomeConfig, publishLive, stopMetronome]);
 
   /** Page-turn mode: one screen per press; at the end of the sheet the next song, at the top the previous one. */
   const turnPage = useCallback((direction: 1 | -1) => {
@@ -462,11 +542,18 @@ export function StageMode({ setlistId }: { setlistId: string }) {
   };
   const chords = detail?.chordProText ?? "";
   const lyrics = detail?.lyricsRevisions[0]?.lyricsMarkdown ?? "";
-  const scoreList = scores.data?.scores ?? [];
+  const scoreData = scores.data;
+  const scoreList = useMemo(() => scoreData?.scores ?? [], [scoreData]);
+  // Parse once per data change – the stage re-renders every second and on every beat.
+  const scoreDocs = useMemo(() => new Map(scoreList.map((entry) => [entry.id, sanitizeScore(entry.data)])), [scoreList]);
   const partList = parts.data?.parts ?? [];
-  const activePart = partList.find((part) => part.instrument === myPart) ?? partList[0] ?? null;
+  // Own choice first, otherwise the part that fits my instrument in the band.
+  const activePart = partList.find((part) => part.instrument === myPart) ?? partFor(partList, band?.instrument) ?? partList[0] ?? null;
   const rehearsalNote = notes.data?.notes.find((note) => note.songId === current?.song.id)?.note;
   const key = current ? transposeKey(current.customKeySignature ?? current.song.keySignature, transpose) : null;
+  // Gig version: a key set for this setlist entry transposes the chords automatically (plus manual transposing).
+  const gigShift = current?.customKeySignature ? semitonesBetween(current.song.keySignature, current.customKeySignature) : 0;
+  const sheetTranspose = transpose + gigShift;
   const durationOf = (item: (typeof items)[number] | undefined) => item?.customDurationSeconds ?? item?.song.durationSeconds ?? 0;
   const totalSeconds = items.reduce((sum, item) => sum + durationOf(item), 0);
   const remainingSeconds = items.slice(index).reduce((sum, item) => sum + durationOf(item), 0);
@@ -509,8 +596,8 @@ export function StageMode({ setlistId }: { setlistId: string }) {
             </div>
           </button>
           <div className="hidden text-right text-xs tabular-nums leading-tight text-muted sm:block">
-            <div className="text-base font-semibold text-fg" suppressHydrationWarning>{new Date(now).toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" })}</div>
-            <div suppressHydrationWarning>{setStartedAt ? `Set ${clock(setElapsedMs)}` : t("Set nicht gestartet")}</div>
+            <div className="text-base font-semibold text-fg">{new Date(now).toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" })}</div>
+            <div>{setStartedAt ? `Set ${clock(setElapsedMs)}` : t("Set nicht gestartet")}</div>
           </div>
           {leading || followingKey ? (
             <span className={cn("hidden items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold sm:inline-flex", live.connected ? "bg-success-soft text-success" : "bg-warning-soft text-warning")}>
@@ -528,7 +615,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
         <div className="relative h-1 bg-surface-2" aria-hidden>
           <div className={cn("absolute inset-y-0 left-0", songProgress >= 1 ? "bg-warning" : "bg-accent")} style={{ width: `${songProgress * 100}%` }} />
         </div>
-        <div className="flex items-center justify-between gap-3 px-3 py-1 text-[11px] tabular-nums text-muted sm:px-4" suppressHydrationWarning>
+        <div className="flex items-center justify-between gap-3 px-3 py-1 text-[11px] tabular-nums text-muted sm:px-4">
           <span>{t("Song")} {clock(songElapsedMs)}{songDurationMs ? ` / ${clock(songDurationMs)}` : ""}</span>
           <span>{t("Noch")} {formatTotalDuration(remainingSeconds)} {t("· gesamt")} {formatTotalDuration(totalSeconds)}</span>
         </div>
@@ -621,7 +708,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
               {scoreList.map((score) => (
                 <section key={score.id}>
                   <h2 className="mb-1 text-sm font-semibold text-muted">{score.title}</h2>
-                  <ScoreRenderer doc={sanitizeScore(score.data)} scale={fontSize / 22} />
+                  <ScoreRenderer doc={scoreDocs.get(score.id) ?? sanitizeScore(score.data)} scale={fontSize / 22} />
                 </section>
               ))}
             </div>
@@ -636,12 +723,12 @@ export function StageMode({ setlistId }: { setlistId: string }) {
                   ))}
                 </div>
               ) : null}
-              <PartView part={activePart} transpose={transpose} fontSize={fontSize} />
+              <PartView part={activePart} transpose={sheetTranspose} fontSize={fontSize} />
             </>
           ) : effectiveView === "lyrics" && lyrics.trim() ? (
             <LyricsText text={lyrics} fontSize={fontSize} />
           ) : chords.trim() ? (
-            <ChordSheet text={chords} transpose={transpose} fontSize={fontSize} />
+            <ChordSheet text={chords} transpose={sheetTranspose} fontSize={fontSize} />
           ) : lyrics.trim() ? (
             <LyricsText text={lyrics} fontSize={fontSize} />
           ) : (
@@ -658,7 +745,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
               <span className="mt-1 block text-2xl font-semibold">{next.song.title}</span>
               <span className="mt-1 flex flex-wrap gap-3 text-sm text-muted">
                 {next.customKeySignature ?? next.song.keySignature ? <span>{transposeKey(next.customKeySignature ?? next.song.keySignature, transposeBySong[next.song.id] ?? 0)}</span> : null}
-                {Number(next.song.tempoBpm) ? <span>{bpmBySong[next.song.id] ?? Number(next.song.tempoBpm)} {t("BPM")}</span> : null}
+                {itemBpm(next) ? <span>{bpmBySong[next.song.id] ?? itemBpm(next)} {t("BPM")}</span> : null}
                 {durationOf(next) ? <span>{formatDuration(durationOf(next))}</span> : null}
               </span>
               {next.transitionNotes ? <span className="mt-2 block text-sm text-accent-text">→ {next.transitionNotes}</span> : null}
@@ -704,6 +791,11 @@ export function StageMode({ setlistId }: { setlistId: string }) {
             <span className="min-w-0">
               <span className="block text-[10px] font-semibold uppercase tracking-wider opacity-80">{next ? t("Nächster") : t("Ende")}</span>
               <span className="block truncate text-sm font-semibold">{next ? next.song.title : t("Set beendet")}</span>
+              {next && (current?.breakAfterMinutes || next.sectionLabel) ? (
+                <span className="block truncate text-[11px] font-medium opacity-90">
+                  {[current?.breakAfterMinutes ? t("Pause · {0} Min.", { 0: current.breakAfterMinutes }) : null, next.sectionLabel].filter(Boolean).join(" · ")}
+                </span>
+              ) : null}
               {afterNext ? <span className="hidden truncate text-[11px] opacity-75 md:block">{t("danach:")} {afterNext.song.title}</span> : null}
             </span>
             <ChevronRight className="size-5 shrink-0" />
@@ -725,6 +817,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
           <ol className="max-h-[50vh] space-y-0.5 overflow-y-auto">
             {items.map((item, position) => (
               <li key={item.id}>
+                {item.sectionLabel ? <p className="type-eyebrow px-3 pb-1 pt-3 text-accent-text">{item.sectionLabel}</p> : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -739,7 +832,7 @@ export function StageMode({ setlistId }: { setlistId: string }) {
                     {item.transitionNotes ? <span className="block truncate text-xs text-accent-text">→ {item.transitionNotes}</span> : null}
                   </span>
                   <span className="shrink-0 text-xs tabular-nums text-muted">
-                    {[item.customKeySignature ?? item.song.keySignature, Number(item.song.tempoBpm) ? `${Number(item.song.tempoBpm)}` : null, durationOf(item) ? formatDuration(durationOf(item)) : null].filter(Boolean).join(" · ")}
+                    {[item.customKeySignature ?? item.song.keySignature, itemBpm(item) ? `${itemBpm(item)}` : null, durationOf(item) ? formatDuration(durationOf(item)) : null].filter(Boolean).join(" · ")}
                   </span>
                 </button>
               </li>

@@ -45,7 +45,15 @@ function EditForm({ song, onClose, onSaved }: { song: SongDetail; onClose: () =>
     if (!values.title.trim()) return;
     setSaving(true);
     try {
-      const result = await saveDoc({ url: `/api/songs/${song.id}`, body: { ...songValuesToPayload(values), baseRevision }, key: `song:${song.id}`, title: values.title });
+      // Only fields that were changed in this form – unchanged ones must not compete with edits of others.
+      const before = songValuesToPayload(toValues(song)) as Record<string, unknown>;
+      const after = songValuesToPayload(values) as Record<string, unknown>;
+      const changed = Object.fromEntries(Object.entries(after).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key])));
+      if (Object.keys(changed).length === 0) {
+        onClose();
+        return;
+      }
+      const result = await saveDoc({ url: `/api/songs/${song.id}`, body: { ...changed, baseRevision }, key: `song:${song.id}`, title: values.title });
       feedback(result, t("Song gespeichert."));
       onSaved();
       onClose();
@@ -70,7 +78,8 @@ function EditForm({ song, onClose, onSaved }: { song: SongDetail; onClose: () =>
 export function EditSongDialog({ song, open, onClose, onSaved }: { song: SongDetail; open: boolean; onClose: () => void; onSaved: () => void }) {
   return (
     <Dialog open={open} onClose={onClose} title={t("Song bearbeiten")}>
-      {open ? <EditForm key={song.updatedAt} song={song} onClose={onClose} onSaved={onSaved} /> : null}
+      {/* Keyed by song only: background revalidation must not reset the form while typing. */}
+      {open ? <EditForm key={song.id} song={song} onClose={onClose} onSaved={onSaved} /> : null}
     </Dialog>
   );
 }

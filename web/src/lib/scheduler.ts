@@ -1,25 +1,18 @@
 import { prisma } from "@/lib/prisma";
 import { AvailabilityIndex, eventInterval, loadAvailabilityContext } from "@/lib/availability";
 import { writeScheduledBackup } from "@/lib/backup";
+import { claimJob } from "@/lib/jobs";
 import { syncStaleSources } from "@/lib/calendar-sync";
 import { dateKeyInZone, isoWeekday, timeInZone } from "@/lib/dates";
 import { getAppBaseUrl, isMailConfigured, sendMail } from "@/lib/mailer";
 import { deliver, translatorFor, userLocale } from "@/lib/notifications";
 import { intlLocaleOf, type Locale } from "@/lib/i18n/core";
+import { HEARTBEAT_KEY } from "@/lib/server-status";
 import { refreshOpenStemJobs } from "@/lib/stem-separation";
+import { purgeExpiredTrash } from "@/lib/trash";
 
 const INTERVAL_MS = 5 * 60 * 1000;
 const KIND_LABEL: Record<string, string> = { rehearsal: "Probe", gig: "Gig", meeting: "Meeting", other: "Termin" };
-
-/** Claims a job key exactly once (works across restarts and multiple instances). */
-async function claim(key: string): Promise<boolean> {
-  try {
-    await prisma.jobLog.create({ data: { key } });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function when(date: Date, timeZone: string, locale: Locale = "de"): string {
   return date.toLocaleString(intlLocaleOf(locale), { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -56,25 +49,27 @@ async function eventReminders(now: Date) {
       if (remindersOff.has(userId)) continue;
       const status = index.resolveWindow(userId, start, end, explicit.get(userId) ?? null).status;
 
-      if (hoursUntil <= 24 && status !== "unavailable" && (await claim(`reminder:${event.id}:${userId}`))) {
+      if (hoursUntil <= 24 && status !== "unavailable" && (await claimJob(`reminder:${event.id}:${userId}:${event.startsAt.getTime()}`))) {
         await deliver([userId], {
           bandId: event.bandId,
-          kind: "event",
+          kind: "reminder",
           type: "event_reminder",
           title: `Erinnerung – ${label((text) => text)}`,
           body: `${when(event.startsAt, timeZone)}${place}`,
           render: (t, locale) => ({ title: t("Erinnerung – {0}", { 0: label(t) }), body: `${when(event.startsAt, timeZone, locale)}${place}` }),
           payload: { eventId: event.id },
+          rsvp: { eventId: event.id, startsAt: event.startsAt },
         });
-      } else if (hoursUntil > 24 && status === null && (await claim(`nudge:${event.id}:${userId}`))) {
+      } else if (hoursUntil > 24 && status === null && (await claimJob(`nudge:${event.id}:${userId}:${event.startsAt.getTime()}`))) {
         await deliver([userId], {
           bandId: event.bandId,
-          kind: "event",
+          kind: "reminder",
           type: "event_rsvp_nudge",
           title: `Kannst du? ${label((text) => text)}`,
           body: `${when(event.startsAt, timeZone)} – bitte sag kurz zu oder ab.`,
           render: (t, locale) => ({ title: t("Kannst du? {0}", { 0: label(t) }), body: t("{0} – bitte sag kurz zu oder ab.", { 0: when(event.startsAt, timeZone, locale) }) }),
           payload: { eventId: event.id },
+          rsvp: { eventId: event.id, startsAt: event.startsAt },
         });
       }
     }
@@ -91,10 +86,17 @@ async function weeklyDigest(now: Date) {
   for (const preference of preferences) {
     const band = await prisma.band.findUnique({ where: { id: preference.bandId }, select: { id: true, name: true, timezone: true } });
     if (!band) continue;
+    // Only current, non-guest members get the digest (preferences survive leaving the band; guests must not
+    // see the band calendar).
+    const membership = await prisma.bandMember.findFirst({
+      where: { bandId: band.id, userId: preference.userId, role: { not: "guest" } },
+      select: { id: true },
+    });
+    if (!membership) continue;
     const today = dateKeyInZone(now, band.timezone);
     const hour = Number(timeInZone(now, band.timezone).slice(0, 2));
     if (isoWeekday(today) !== 1 || hour < 8 || hour > 10) continue;
-    if (!(await claim(`digest:${band.id}:${preference.userId}:${today}`))) continue;
+    if (!(await claimJob(`digest:${band.id}:${preference.userId}:${today}`))) continue;
 
     const weekAhead = new Date(now.getTime() + 7 * 86_400_000);
     const [events, tasks, songs] = await Promise.all([
@@ -135,7 +137,9 @@ async function recurringTransactions(now: Date) {
     const day = Number(today.slice(8, 10));
     const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
     if (entry.lastRunMonth === month || day < Math.min(entry.dayOfMonth, lastDay)) continue;
-    if (!(await claim(`recurring:${entry.id}:${month}`))) continue;
+    // Not before the chosen first booking ("Erste Buchung").
+    if (entry.startMonth && month < entry.startMonth) continue;
+    if (!(await claimJob(`recurring:${entry.id}:${month}`))) continue;
     const bookingDay = String(Math.min(entry.dayOfMonth, lastDay)).padStart(2, "0");
     await prisma.$transaction([
       prisma.financeTransaction.create({
@@ -161,7 +165,7 @@ async function nightlyBackups(now: Date) {
     const hour = Number(timeInZone(now, band.timezone).slice(0, 2));
     if (hour < 3 || hour > 5) continue;
     const today = dateKeyInZone(now, band.timezone);
-    if (!(await claim(`backup:${band.id}:${today}`))) continue;
+    if (!(await claimJob(`backup:${band.id}:${today}`))) continue;
     await writeScheduledBackup(band.id, today).catch((error) => console.error("[backup]", error));
   }
 }
@@ -177,12 +181,30 @@ async function housekeeping(now: Date) {
   ]);
 }
 
+async function heartbeat(now: Date) {
+  const value = String(now.getTime());
+  await prisma.appSetting.upsert({ where: { key: HEARTBEAT_KEY }, create: { key: HEARTBEAT_KEY, value }, update: { value } });
+}
+
 async function calendarSync() {
   const sources = await prisma.calendarSource.findMany({ where: { kind: "ics_url", enabled: true }, select: { userId: true }, distinct: ["userId"] });
   await syncStaleSources(sources.map((source) => source.userId));
 }
 
 let running = false;
+let calendarRunning = false;
+
+/**
+ * Calendar imports talk to foreign servers – they run detached with their own guard so a slow or hanging
+ * calendar server can never block reminders, backups or recurring bookings.
+ */
+function startCalendarSync(): void {
+  if (calendarRunning) return;
+  calendarRunning = true;
+  calendarSync()
+    .catch((error) => console.error("[scheduler:calendar]", error))
+    .finally(() => { calendarRunning = false; });
+}
 
 export async function runScheduledJobs(now = new Date()): Promise<void> {
   if (running) return;
@@ -193,9 +215,11 @@ export async function runScheduledJobs(now = new Date()): Promise<void> {
       ["digest", () => weeklyDigest(now)],
       ["recurring", () => recurringTransactions(now)],
       ["backups", () => nightlyBackups(now)],
-      ["calendar", () => calendarSync()],
+      ["calendar", async () => startCalendarSync()],
       ["ai-jobs", () => refreshOpenStemJobs()],
       ["housekeeping", () => housekeeping(now)],
+      ["trash", async () => void (await purgeExpiredTrash(now))],
+      ["heartbeat", () => heartbeat(now)],
     ] as const) {
       try {
         await job();

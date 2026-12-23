@@ -29,6 +29,25 @@ export function transposeKey(key: string | null | undefined, semitones: number):
   return `${(preferFlats ? FLAT_NOTES : SHARP_NOTES)[next]}${match[3]}`;
 }
 
+/** Root note index (0–11) of a key label, or null. */
+export function keyRootIndex(key: string | null | undefined): number | null {
+  const match = key?.trim().match(/^([A-H])([#b]?)/);
+  if (!match) return null;
+  return NOTE_INDEX[`${match[1] === "H" ? "B" : match[1]}${match[2]}`] ?? null;
+}
+
+/**
+ * Semitones from one key to another (shortest way, −5 … +6), e.g. "C" → "D" = 2, "Am" → "Gm" = −2.
+ * 0 when one of the keys is unknown.
+ */
+export function semitonesBetween(from: string | null | undefined, to: string | null | undefined): number {
+  const a = keyRootIndex(from);
+  const b = keyRootIndex(to);
+  if (a === null || b === null) return 0;
+  const diff = ((b - a) % 12 + 12) % 12;
+  return diff > 6 ? diff - 12 : diff;
+}
+
 /** Transposes a chord symbol including slash bass notes ("G/B" → "A/C#"). */
 export function transposeChord(chord: string, semitones: number): string {
   const [main, bass] = chord.split("/");

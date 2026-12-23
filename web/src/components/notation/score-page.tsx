@@ -37,6 +37,13 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
   const latestDoc = useRef<ScoreDoc | null>(null);
   const [rebased, setRebased] = useState<{ key: number; doc: ScoreDoc } | null>(null);
   const timer = useRef<number>(0);
+  /** Document at baseRevision (needed to rebase local edits onto the server state). */
+  const baseDoc = useRef<ScoreDoc | null>(null);
+  /** The running save – saves are strictly sequential, a second one would carry a stale base revision. */
+  const inFlight = useRef<Promise<void> | null>(null);
+  /** After a merge conflict autosave pauses (every further save would only create another conflict). */
+  const [conflictId, setConflictId] = useState<string | null>(null);
+  const paused = useRef(false);
   const toast = useToast();
   const confirm = useConfirm();
   const revalidate = useRevalidate();
@@ -46,13 +53,17 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
   const initial = useMemo(() => (score ? sanitizeScore(score.data) : null), [score]);
 
   useEffect(() => {
-    if (score && baseRevision.current === null) baseRevision.current = score.revision ?? null;
+    if (score && baseRevision.current === null) {
+      baseRevision.current = score.revision ?? null;
+      baseDoc.current = sanitizeScore(score.data);
+    }
   }, [score]);
 
-  const flush = useCallback(async () => {
-    window.clearTimeout(timer.current);
+  const flushRef = useRef<() => Promise<void>>(async () => undefined);
+
+  const saveOnce = useCallback(async () => {
     const changes = pending.current;
-    if (!changes) return;
+    if (!changes || paused.current) return;
     pending.current = null;
     setSaveState("saving");
     try {
@@ -71,12 +82,17 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
         return;
       }
       if (result.status === "conflict") {
+        // Keep what was typed (nothing is lost) and stop autosaving until the user decides.
+        pending.current = { ...changes, ...(pending.current ?? {}) };
+        paused.current = true;
+        setConflictId(result.conflict?.id ?? null);
         setSaveState("conflict");
         toast.error(t("Merge-Konflikt in den Noten – entscheide unter „Konflikte“, wie zusammengeführt wird."));
         return;
       }
       const server = result.data?.score;
       if (server?.revision) baseRevision.current = server.revision;
+      if (server) baseDoc.current = sanitizeScore(server.data);
       if (result.status === "merged" && server && changes.doc) {
         // Others edited meanwhile: take over their notes and replay what was typed during the save on top.
         const serverDoc = sanitizeScore(server.data);
@@ -95,9 +111,53 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
     } catch (err) {
       setSaveState("error");
       pending.current = { ...changes, ...(pending.current ?? {}) };
-      toast.error(t(`Speichern fehlgeschlagen: ${errorMessage(err)}`));
+      toast.error(t("Speichern fehlgeschlagen: {0}", { 0: errorMessage(err) }));
     }
   }, [scoreId, songId, toast]);
+
+  /** Sends pending changes; waits for a running save first and then sends what was typed meanwhile. */
+  const flush = useCallback(async (): Promise<void> => {
+    window.clearTimeout(timer.current);
+    while (inFlight.current) await inFlight.current;
+    if (!pending.current || paused.current) return;
+    const run = saveOnce();
+    inFlight.current = run;
+    try {
+      await run;
+    } finally {
+      inFlight.current = null;
+    }
+    if (pending.current && !paused.current) await flushRef.current();
+  }, [saveOnce]);
+  useEffect(() => {
+    flushRef.current = flush;
+  }, [flush]);
+
+  /** "Meine Version übernehmen": rebase the local notes onto the current server state (own edits win). */
+  const keepMine = useCallback(async () => {
+    try {
+      const head = await api.get<{ score: SongScoreRecord }>(`/api/songs/${songId}/scores/${scoreId}`);
+      const serverDoc = sanitizeScore(head.score.data);
+      const mine = latestDoc.current ?? serverDoc;
+      const next = sanitizeScore(mergePreferOurs(
+        SCORE_DATA_SPEC,
+        (baseDoc.current ?? serverDoc) as unknown as Record<string, unknown>,
+        mine as unknown as Record<string, unknown>,
+        serverDoc as unknown as Record<string, unknown>,
+        { theirsName: "andere" },
+      ));
+      baseRevision.current = head.score.revision ?? baseRevision.current;
+      baseDoc.current = serverDoc;
+      latestDoc.current = next;
+      paused.current = false;
+      setConflictId(null);
+      pending.current = { ...(pending.current ?? {}), doc: next };
+      setRebased((current) => ({ key: (current?.key ?? 0) + 1, doc: next }));
+      await flush();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }, [flush, scoreId, songId, toast]);
 
   const schedule = useCallback((changes: { doc?: ScoreDoc; title?: string }) => {
     if (changes.doc) latestDoc.current = changes.doc;
@@ -141,7 +201,8 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
     }
   };
 
-  if (error) {
+  // A failed background revalidation (offline, server restart) must not hide the editor with unsaved notes.
+  if (error && !score) {
     return <EmptyState icon={<FileMusic />} title={t("Noten nicht gefunden")} description={errorMessage(error)} action={<Button onClick={() => router.push(`/app/songs/${songId}`)}>{t("Zum Song")}</Button>} />;
   }
   if (isLoading || !score || !initial) {
@@ -149,6 +210,16 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
   }
 
   return (
+    <>
+    {conflictId !== null || saveState === "conflict" ? (
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-sm">
+        <span>{t("Merge-Konflikt: Automatisches Speichern ist pausiert, deine Eingaben bleiben erhalten.")}</span>
+        <span className="flex gap-2">
+          {conflictId ? <Button size="sm" onClick={() => router.push(`/app/conflicts/${conflictId}`)}>{t("Konflikt öffnen")}</Button> : null}
+          <Button size="sm" variant="primary" onClick={() => void keepMine()}>{t("Meine Version übernehmen")}</Button>
+        </span>
+      </div>
+    ) : null}
     <ScoreEditor
       key={rebased?.key ?? 0}
       title={title ?? score.title}
@@ -163,5 +234,6 @@ export function ScorePageView({ songId, scoreId }: { songId: string; scoreId: st
       onBack={() => void back()}
       onDelete={() => void remove()}
     />
+    </>
   );
 }

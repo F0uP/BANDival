@@ -38,8 +38,11 @@ async function load(request: NextRequest, context: Context, allowGuest = false) 
 
 export async function GET(request: NextRequest, context: Context) {
   try {
+    const params = await context.params;
+    // Revision BEFORE the content (see setlists GET).
+    const revision = await currentRevision("score", parseUuid(params.scoreId, "Noten-ID"));
     const { score } = await load(request, context, true);
-    return NextResponse.json({ score: { ...score, revision: await currentRevision("score", score.id) } });
+    return NextResponse.json({ score: { ...score, revision } });
   } catch (error) {
     return errorResponse(error);
   }

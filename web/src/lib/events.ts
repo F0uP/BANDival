@@ -17,6 +17,7 @@ export const eventFieldsSchema = z.object({
   notes: z.string().max(3000).nullable().optional(),
   status: z.enum(EVENT_STATUSES).default("planned"),
   setlistId: z.string().uuid().nullable().optional(),
+  venueContactId: z.string().uuid().nullable().optional(),
 });
 
 export const eventSelect = {
@@ -30,6 +31,7 @@ export const eventSelect = {
   notes: true,
   status: true,
   setlistId: true,
+  venueContactId: true,
   recurrenceGroupId: true,
   recurrenceEveryDays: true,
   recurrenceCount: true,

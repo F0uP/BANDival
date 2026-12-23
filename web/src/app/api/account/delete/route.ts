@@ -1,3 +1,4 @@
+import { collectBandFiles, purgeBandFiles } from "@/lib/band-files";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -44,6 +45,7 @@ export async function DELETE(request: NextRequest) {
       throw new AuthError(`Bitte übertrage zuerst die Owner-Rolle in: ${blocking.join(", ")}.`, 409);
     }
 
+    const soloBandFiles = await Promise.all(soloBands.map((bandId) => collectBandFiles(bandId)));
     await prisma.$transaction(async (tx) => {
       if (soloBands.length > 0) {
         // Setlist items restrict song deletion – remove them before the band cascade.
@@ -54,6 +56,7 @@ export async function DELETE(request: NextRequest) {
     });
 
     await deleteUploadDirectory("avatars", session.userId);
+    for (const files of soloBandFiles) await purgeBandFiles(files);
 
     const response = NextResponse.json({ ok: true });
     clearSessionCookie(response);

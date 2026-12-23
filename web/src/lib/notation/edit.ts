@@ -5,6 +5,7 @@ import {
   midiNumber,
   newEventId,
   nearestPitch,
+  spellInKey,
   transposePitch,
   type BaseDuration,
   type DrumSound,
@@ -120,7 +121,7 @@ export function deleteEvent(doc: ScoreDoc, index: number | null): EditResult {
 export function shiftPitch(doc: ScoreDoc, index: number | null, semitones: number): EditResult {
   const preferFlats = semitones < 0 || keyFifths(doc.key).fifths < 0;
   return updateEvent(doc, index, (event) => ({
-    pitches: event.pitches.map((pitch) => (Math.abs(semitones) === 12 ? { ...pitch, octave: pitch.octave + Math.sign(semitones) } : transposePitch(pitch, semitones, preferFlats))),
+    pitches: event.pitches.map((pitch) => (Math.abs(semitones) === 12 ? { ...pitch, octave: pitch.octave + Math.sign(semitones) } : spellInKey(transposePitch(pitch, semitones, preferFlats), doc.key))),
   }));
 }
 

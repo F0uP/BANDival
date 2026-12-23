@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import { rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +33,9 @@ type RunResult = { code: number | null; stdout: string; stderr: string };
 function run(binary: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    track(child);
+    // Only processes started BY the background job belong to it – ffprobe calls of uploads (request path) run
+    // concurrently and must not replace the job's process (cancelAudioWork would kill the wrong one).
+    if (jobContext.getStore() && jobContext.getStore() === activeJob?.key) track(child);
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
@@ -148,6 +151,8 @@ let activeJob: { key: string; child: ChildProcess | null } | null = null;
 function track(child: ChildProcess) {
   if (activeJob) activeJob.child = child;
 }
+/** Marks async work that runs on behalf of the active background job. */
+const jobContext = new AsyncLocalStorage<string>();
 const queued = new Set<string>();
 let running = false;
 
@@ -166,8 +171,9 @@ async function drain() {
   try {
     for (let job = queue.shift(); job; job = queue.shift()) {
       try {
-        activeJob = { key: jobKey(job), child: null };
-        await processJob(job);
+        const key = jobKey(job);
+        activeJob = { key, child: null };
+        await jobContext.run(key, () => processJob(job));
       } catch (error) {
         console.error(`[audio] conversion of ${jobKey(job)} failed:`, error instanceof Error ? error.message : error);
         await markFailed(job).catch(() => undefined);

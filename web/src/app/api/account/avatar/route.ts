@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     }
 
     const previous = await prisma.appUser.findUnique({ where: { id: session.userId }, select: { avatarUrl: true } });
-    const avatarUrl = await saveUpload(file, "avatars", session.userId, { maxBytes: MAX_IMAGE_BYTES, fallbackExtension: ".png" });
+    const avatarUrl = await saveUpload(file, "avatars", session.userId, { maxBytes: MAX_IMAGE_BYTES, image: true });
     const user = await prisma.appUser.update({
       where: { id: session.userId },
       data: { avatarUrl },

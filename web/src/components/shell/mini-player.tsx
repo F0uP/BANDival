@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Pause, Play, Repeat, RotateCcw, RotateCw, X } from "lucide-react";
+import { Pause, Play, Repeat, RotateCcw, RotateCw, SkipBack, SkipForward, X } from "lucide-react";
 import { cn } from "@/lib/client/cn";
 import { formatDuration } from "@/lib/client/format";
 import { usePlayer } from "@/components/providers/player";
@@ -12,7 +12,7 @@ const RATES = [0.75, 0.9, 1, 1.1, 1.25];
 
 /** Compact player docked above the mobile tab bar / at the bottom on desktop. */
 export function MiniPlayer() {
-  const { track, playing, toggle, seekBy, audioRef, rate, setRate, loop, setLoop, close } = usePlayer();
+  const { track, playing, toggle, seekBy, audioRef, rate, setRate, loop, setLoop, close, abLoop, setAbLoop, queue, queueIndex, next, previous } = usePlayer();
   const [time, setTime] = useState({ current: 0, duration: 0 });
 
   useEffect(() => {
@@ -56,9 +56,20 @@ export function MiniPlayer() {
             <span className="block truncate text-xs text-muted">
               {formatDuration(time.current) === "–" ? "0:00" : formatDuration(time.current)} / {formatDuration(time.duration)}
               {track.subtitle ? ` · ${track.subtitle}` : ""}
+              {queue.length > 1 ? ` · ${queueIndex + 1}/${queue.length}` : ""}
             </span>
           </div>
           <div className="flex items-center">
+            {queue.length > 1 ? (
+              <button type="button" onClick={previous} className="inline-flex size-9 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg" aria-label={t("Vorheriger Titel")}>
+                <SkipBack className="size-4" />
+              </button>
+            ) : null}
+            {queue.length > 1 ? (
+              <button type="button" onClick={next} disabled={queueIndex + 1 >= queue.length} className="inline-flex size-9 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40" aria-label={t("Nächster Titel")}>
+                <SkipForward className="size-4" />
+              </button>
+            ) : null}
             <button type="button" onClick={() => seekBy(-10)} className="hidden size-9 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg sm:inline-flex" aria-label={t("10 Sekunden zurück")}>
               <RotateCcw className="size-4" />
             </button>
@@ -73,6 +84,21 @@ export function MiniPlayer() {
               title={t("Tempo zum Üben")}
             >
               {rate}×
+            </button>
+            {/* A/B loop: first press sets A, second sets B, third clears. */}
+            <button
+              type="button"
+              onClick={() => {
+                const now = audioRef.current?.currentTime ?? 0;
+                if (abLoop.a === null) setAbLoop({ a: now, b: null });
+                else if (abLoop.b === null && now > abLoop.a) setAbLoop({ a: abLoop.a, b: now });
+                else setAbLoop({ a: null, b: null });
+              }}
+              className={cn("inline-flex h-9 min-w-9 items-center justify-center rounded-lg px-1 text-[11px] font-bold hover:bg-surface-2", abLoop.a !== null ? "text-accent-text" : "text-muted hover:text-fg")}
+              aria-label={t("A/B-Loop")}
+              title={abLoop.a === null ? t("Loop-Start (A) setzen") : abLoop.b === null ? t("Loop-Ende (B) setzen") : t("Loop aus")}
+            >
+              {abLoop.a === null ? "A·B" : abLoop.b === null ? "A…" : "A↔B"}
             </button>
             <button
               type="button"

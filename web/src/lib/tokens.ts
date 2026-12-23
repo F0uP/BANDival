@@ -29,12 +29,18 @@ export async function createUserToken(userId: string, kind: UserTokenKind, ttlMi
   return token;
 }
 
-/** Marks the token as used and returns its user – throws if invalid, used or expired. */
-export async function consumeUserToken(token: string, kind: UserTokenKind): Promise<string> {
+/** Checks a token WITHOUT using it up – throws if invalid, used or expired. */
+export async function findValidUserToken(token: string, kind: UserTokenKind): Promise<{ id: string; userId: string }> {
   const entry = await prisma.userToken.findUnique({ where: { tokenHash: hashToken(token) } });
   if (!entry || entry.kind !== kind || entry.usedAt || entry.expiresAt < new Date()) {
     throw new AuthError("Der Link ist ungültig oder abgelaufen.", 400);
   }
+  return { id: entry.id, userId: entry.userId };
+}
+
+/** Marks the token as used and returns its user – throws if invalid, used or expired. */
+export async function consumeUserToken(token: string, kind: UserTokenKind): Promise<string> {
+  const entry = await findValidUserToken(token, kind);
   const updated = await prisma.userToken.updateMany({ where: { id: entry.id, usedAt: null }, data: { usedAt: new Date() } });
   if (updated.count !== 1) {
     throw new AuthError("Der Link wurde bereits verwendet.", 400);

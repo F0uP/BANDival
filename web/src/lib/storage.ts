@@ -1,5 +1,5 @@
-import { createReadStream } from "node:fs";
-import { mkdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
+import { mkdir, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
@@ -74,8 +74,92 @@ const INLINE_SAFE = new Set(["audio/", "image/png", "image/jpeg", "image/webp", 
 
 export type UploadScope = "audio" | "songs" | "albums" | "avatars" | "ideas" | "bands";
 
+/**
+ * Extensions that browsers may execute or render as active content. Uploads are always served through the
+ * authenticated route with a sandbox CSP, but these are refused outright so a stored file can never act as a page.
+ */
+const BLOCKED_EXTENSIONS = new Set([
+  ".html", ".htm", ".xhtml", ".xht", ".shtml", ".svg", ".svgz", ".js", ".mjs", ".cjs", ".xsl", ".xslt",
+  ".php", ".hta", ".swf", ".jsp", ".asp", ".aspx", ".cgi", ".pl", ".exe", ".bat", ".cmd", ".sh", ".ps1",
+]);
+
+const LEGACY_UPLOAD_ROOT = () => path.join(process.cwd(), "public", "uploads");
+const DEFAULT_UPLOAD_ROOT = () => path.join(process.cwd(), "data", "uploads");
+
+function hasEntries(directory: string): boolean {
+  try {
+    return readdirSync(directory).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+let cachedUploadRoot: string | null = null;
+
+/**
+ * Upload storage lives OUTSIDE of `public/`: Next.js serves everything below `public/` statically (without the
+ * permission checks of the uploads route) for files that exist when the server starts.
+ * Old installations that still mount their volume at `public/uploads` keep working – the `/uploads/*` URLs are
+ * rewritten to the authenticated route before the static file check (see next.config.ts) – but get a warning.
+ */
 export function getUploadRoot(): string {
-  return path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "public", "uploads"));
+  if (process.env.UPLOAD_DIR) {
+    return path.resolve(process.env.UPLOAD_DIR);
+  }
+  if (cachedUploadRoot) {
+    return cachedUploadRoot;
+  }
+  const preferred = DEFAULT_UPLOAD_ROOT();
+  const legacy = LEGACY_UPLOAD_ROOT();
+  if (!hasEntries(preferred) && hasEntries(legacy)) {
+    cachedUploadRoot = path.resolve(legacy);
+  } else {
+    cachedUploadRoot = path.resolve(preferred);
+  }
+  return cachedUploadRoot;
+}
+
+/**
+ * Moves uploads from the legacy location `public/uploads` to `data/uploads` (once, at startup).
+ * Falls back to the legacy directory when it is a separate mount (Docker volume of an old compose file).
+ */
+export async function migrateLegacyUploads(): Promise<void> {
+  if (process.env.UPLOAD_DIR) {
+    return;
+  }
+  const legacy = path.resolve(LEGACY_UPLOAD_ROOT());
+  const preferred = path.resolve(DEFAULT_UPLOAD_ROOT());
+  if (!existsSync(legacy) || !hasEntries(legacy) || hasEntries(preferred)) {
+    return;
+  }
+  try {
+    await mkdir(preferred, { recursive: true });
+    for (const entry of await readdir(legacy)) {
+      await rename(path.join(legacy, entry), path.join(preferred, entry));
+    }
+    cachedUploadRoot = preferred;
+    console.log(`[storage] uploads moved from ${legacy} to ${preferred}`);
+  } catch (error) {
+    cachedUploadRoot = legacy;
+    console.warn(
+      `[storage] uploads are still stored in ${legacy} (${error instanceof Error ? error.message : error}). ` +
+      "Mount the uploads volume at /app/data/uploads (see docker-compose.yml) or set UPLOAD_DIR.",
+    );
+  }
+}
+
+/** Detects common raster image formats by their magic bytes; returns the matching extension or null. */
+export function detectImageExtension(bytes: Uint8Array): string | null {
+  const at = (offset: number, ...values: number[]) => values.every((value, index) => bytes[offset + index] === value);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return ".png";
+  if (at(0, 0xff, 0xd8, 0xff)) return ".jpg";
+  if (at(0, 0x47, 0x49, 0x46, 0x38)) return ".gif";
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return ".webp";
+  if (at(4, 0x66, 0x74, 0x79, 0x70)) {
+    const brand = String.fromCharCode(...bytes.slice(8, 12));
+    if (brand === "avif" || brand === "avis") return ".avif";
+  }
+  return null;
 }
 
 export function contentTypeFor(filePath: string): string {
@@ -104,6 +188,11 @@ function safeExtension(fileName: string, fallback: string): string {
 export async function saveUpload(file: File, scope: UploadScope, entityId: string, options: {
   maxBytes: number;
   fallbackExtension?: string;
+  /**
+   * Verify the content is a raster image (magic bytes) and store it with the detected extension.
+   * Pass a list of extensions (e.g. [".png", ".jpg"]) to restrict the accepted formats.
+   */
+  image?: boolean | string[];
 }): Promise<string> {
   if (file.size <= 0) {
     throw new HttpError("Die Datei ist leer.", 400);
@@ -112,11 +201,23 @@ export async function saveUpload(file: File, scope: UploadScope, entityId: strin
     throw new HttpError(`Datei zu groß (max. ${Math.round(options.maxBytes / 1024 / 1024)} MB).`, 413);
   }
 
-  const extension = safeExtension(file.name, options.fallbackExtension ?? "");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  let extension = safeExtension(file.name, options.fallbackExtension ?? "");
+  if (options.image) {
+    const detected = detectImageExtension(bytes);
+    if (!detected || (Array.isArray(options.image) && !options.image.includes(detected))) {
+      throw new HttpError(Array.isArray(options.image)
+        ? `Bitte ein Bild im Format ${options.image.map((ext) => ext.slice(1).toUpperCase()).join(" oder ")} hochladen.`
+        : "Bitte ein Bild (JPG, PNG, WebP, GIF oder AVIF) hochladen.", 415);
+    }
+    extension = detected;
+  } else if (BLOCKED_EXTENSIONS.has(extension)) {
+    throw new HttpError("Dieser Dateityp ist aus Sicherheitsgründen nicht erlaubt.", 415);
+  }
   const fileName = `${Date.now()}-${randomUUID()}${extension}`;
   const directory = path.join(getUploadRoot(), scope, entityId);
   await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, fileName), Buffer.from(await file.arrayBuffer()));
+  await writeFile(path.join(directory, fileName), bytes);
 
   return `/uploads/${scope}/${entityId}/${fileName}`;
 }

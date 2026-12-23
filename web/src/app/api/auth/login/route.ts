@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
+  ACCOUNT_LIMITS,
   assertLoginAllowed,
   AuthError,
   clearFailedLogin,
@@ -33,7 +34,7 @@ export async function POST(request: NextRequest) {
     const ipAddress = getClientIp(request);
     const userAgent = request.headers.get("user-agent");
 
-    await assertLoginAllowed(payload.email, ipAddress);
+    await assertLoginAllowed(payload.email, ipAddress, ACCOUNT_LIMITS.password);
 
     const user = await prisma.appUser.findUnique({ where: { email: payload.email } });
 
@@ -41,11 +42,11 @@ export async function POST(request: NextRequest) {
     const passwordOk = await bcrypt.compare(payload.password, user?.passwordHash ?? (await getDummyHash()));
 
     if (!user?.passwordHash || !passwordOk) {
-      await registerFailedLogin(payload.email, ipAddress);
+      await registerFailedLogin(payload.email, ipAddress, ACCOUNT_LIMITS.password);
       throw new AuthError("E-Mail oder Passwort ist falsch.", 401);
     }
 
-    await clearFailedLogin(payload.email, ipAddress);
+    await clearFailedLogin(payload.email, ipAddress, ACCOUNT_LIMITS.password);
 
     if (user.totpEnabledAt && user.totpSecret) {
       // Second factor required – no session yet, only a short-lived signed challenge.

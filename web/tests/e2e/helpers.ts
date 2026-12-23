@@ -1,4 +1,4 @@
-import { expect, request, type APIRequestContext, type APIResponse } from "@playwright/test";
+import { expect, request, type APIRequestContext, type APIResponse, type Browser, type BrowserContext } from "@playwright/test";
 
 /** Small API client that handles the CSRF double-submit cookie like the real frontend does. */
 export class ApiClient {
@@ -98,4 +98,14 @@ export function toneWav(totalBytes = 4096, sampleRate = 8000): Buffer {
     buffer.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * index) / sampleRate) * 3000), 44 + index * 2);
   }
   return buffer;
+}
+
+/** A separate browser („device“) in which the given user is logged in. */
+export async function device(browser: Browser, baseURL: string, email: string): Promise<BrowserContext> {
+  const context = await browser.newContext({ baseURL, locale: "de-DE" });
+  await context.request.get("/api/auth/csrf");
+  const csrf = (await context.storageState()).cookies.find((cookie) => cookie.name === "bandival_csrf")!.value;
+  const response = await context.request.post("/api/auth/login", { data: { email, password: PASSWORD }, headers: { "x-csrf-token": csrf } });
+  expect(response.ok()).toBe(true);
+  return context;
 }

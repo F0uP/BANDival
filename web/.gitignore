@@ -42,7 +42,7 @@ next-env.d.ts
 
 # runtime data
 /public/uploads/
-/public/exports/
+/data/
 
 # playwright
 /test-results/

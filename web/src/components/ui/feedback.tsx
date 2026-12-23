@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -13,10 +13,12 @@ import { t } from "@/lib/i18n";
 /* -------------------------------------------------------------------------- */
 
 type ToastTone = "success" | "error" | "info";
-type ToastItem = { id: number; tone: ToastTone; message: string; leaving?: boolean };
+type ToastAction = { label: string; onClick: () => void };
+type ToastItem = { id: number; tone: ToastTone; message: string; action?: ToastAction; leaving?: boolean };
 
 type ToastApi = {
-  success: (message: string) => void;
+  /** `action` adds a button (e.g. "Rückgängig"); such toasts stay longer. */
+  success: (message: string, action?: ToastAction) => void;
   error: (message: string) => void;
   info: (message: string) => void;
 };
@@ -66,6 +68,21 @@ export function useConfirm() {
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  // Modal dialogs live in the browser's top layer – a normal fixed element (even z-index 100) stays below
+  // the dialog backdrop and is blurred. As a popover the toast stack joins the top layer; re-showing it on every
+  // new toast puts it above dialogs opened in the meantime. (While a modal is open the stack is readable but
+  // inert – toasts disappear on their own.)
+  const toastLayer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = toastLayer.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!element?.showPopover || !element.hidePopover) return;
+    try {
+      if (element.matches(":popover-open")) element.hidePopover();
+      if (toasts.length > 0) element.showPopover();
+    } catch {
+      /* popover not supported – the fixed position still works outside of dialogs */
+    }
+  }, [toasts.length]);
   const counter = useRef(0);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [inputValue, setInputValue] = useState("");
@@ -76,15 +93,15 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setToasts((current) => current.filter((toast) => toast.id !== id)), 200);
   }, []);
 
-  const push = useCallback((tone: ToastTone, message: string) => {
+  const push = useCallback((tone: ToastTone, message: string, action?: ToastAction) => {
     counter.current += 1;
     const id = counter.current;
-    setToasts((current) => [...current.slice(-3), { id, tone, message }]);
-    window.setTimeout(() => dismiss(id), tone === "error" ? 6000 : 3500);
+    setToasts((current) => [...current.slice(-3), { id, tone, message, action }]);
+    window.setTimeout(() => dismiss(id), action ? 10_000 : tone === "error" ? 6000 : 3500);
   }, [dismiss]);
 
   const toastApi = useMemo<ToastApi>(() => ({
-    success: (message) => push("success", message),
+    success: (message, action) => push("success", message, action),
     error: (message) => push("error", message),
     info: (message) => push("info", message),
   }), [push]);
@@ -161,8 +178,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         </Dialog>
 
         <div
+          ref={toastLayer}
+          popover="manual"
           aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-[100] flex flex-col items-center gap-2 px-4 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:top-auto sm:items-end"
+          className="pointer-events-none fixed inset-x-0 bottom-auto top-[max(0.75rem,env(safe-area-inset-top))] z-[100] m-0 flex w-full max-w-none flex-col items-center gap-2 overflow-visible border-0 bg-transparent p-0 px-4 sm:inset-x-auto sm:bottom-6 sm:left-auto sm:right-6 sm:top-auto sm:w-auto sm:items-end"
         >
           {toasts.map((toast) => (
             <div
@@ -175,6 +194,9 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
             >
               <span className="mt-0.5">{TONE_ICON[toast.tone]}</span>
               <span className="min-w-0 flex-1 leading-snug">{toast.message}</span>
+              {toast.action ? (
+                <button type="button" onClick={() => { toast.action?.onClick(); dismiss(toast.id); }} className="shrink-0 font-semibold text-accent-text hover:underline">{toast.action.label}</button>
+              ) : null}
               <button type="button" onClick={() => dismiss(toast.id)} className="rounded-full text-muted transition-colors hover:text-fg" aria-label={t("Schließen")}>
                 <X className="size-4" />
               </button>

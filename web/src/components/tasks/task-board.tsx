@@ -29,8 +29,10 @@ function StatusIcon({ status }: { status: TaskStatus }) {
 }
 
 /** Kanban-style task list for a song or a setlist (columns on desktop, grouped list on phones). */
-export function TaskBoard({ songId, setlistId }: { songId?: string; setlistId?: string }) {
-  const { bandId } = useSession();
+export function TaskBoard({ songId, setlistId, bandId: documentBandId }: { songId?: string; setlistId?: string; bandId?: string }) {
+  // The band of the song/setlist – not necessarily the active band (deep links into other bands).
+  const { bandId: activeBandId } = useSession();
+  const bandId = documentBandId ?? activeBandId;
   const tasks = useTasks(bandId, { songId, setlistId });
   const [title, setTitle] = useState("");
   const [adding, setAdding] = useState(false);
@@ -56,7 +58,8 @@ export function TaskBoard({ songId, setlistId }: { songId?: string; setlistId?: 
     await tasks.mutate(
       async (current) => {
         await api.patch("/api/boards/tasks", { taskId: task.id, status });
-        return current;
+        // Return the CHANGED list – SWR caches the mutator result (returning the old list made the card jump back).
+        return { ...current, tasks: (current?.tasks ?? []).map((entry) => (entry.id === task.id ? { ...entry, status } : entry)) };
       },
       {
         optimisticData: (current) => ({ tasks: (current?.tasks ?? []).map((entry) => (entry.id === task.id ? { ...entry, status } : entry)) }),
@@ -70,7 +73,7 @@ export function TaskBoard({ songId, setlistId }: { songId?: string; setlistId?: 
     await tasks.mutate(
       async (current) => {
         await api.delete(`/api/boards/tasks?taskId=${task.id}`);
-        return current;
+        return { ...current, tasks: (current?.tasks ?? []).filter((entry) => entry.id !== task.id) };
       },
       {
         optimisticData: (current) => ({ tasks: (current?.tasks ?? []).filter((entry) => entry.id !== task.id) }),

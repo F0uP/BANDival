@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, AudioLines, CalendarDays, Copy, FileDown, GripVertical, ListMusic, MessageSquareText, MonitorPlay, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, AudioLines, CalendarDays, Coffee, Copy, FileDown, GripVertical, Headphones, ListMusic, MessageSquareText, MonitorPlay, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, SlidersHorizontal, Sparkles, Trash2, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/client/api";
 import { saveDoc, useSaveFeedback } from "@/lib/client/sync";
 import { cn } from "@/lib/client/cn";
@@ -18,10 +18,12 @@ import { Field, Input, TagInput, Textarea } from "@/components/ui/form";
 import { Menu, Tabs } from "@/components/ui/navigation";
 import { SortableList } from "@/components/ui/sortable-list";
 import { useConfirm, useToast } from "@/components/ui/feedback";
+import { useUndoToast } from "@/lib/client/undo";
 import { usePlayer } from "@/components/providers/player";
 import { useSession } from "@/components/providers/session";
 import { TaskBoard } from "@/components/tasks/task-board";
 import { t } from "@/lib/i18n";
+import { GigVersionDialog } from "@/components/setlists/gig-version-dialog";
 
 type Tab = "songs" | "rehearsal" | "tasks" | "details";
 
@@ -117,7 +119,7 @@ function AddSongsDialog({ setlist, open, onClose, onAdd }: { setlist: Setlist; o
   );
 }
 
-function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist: (next?: Setlist) => Promise<unknown> }) {
+function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist: (next?: Setlist, options?: { revalidate?: boolean }) => Promise<unknown> }) {
   const [addOpen, setAddOpen] = useState(false);
   const toast = useToast();
   const feedback = useSaveFeedback();
@@ -127,30 +129,46 @@ function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist:
 
   const startOffsets = useMemo(
     () => setlist.items.reduce<number[]>((offsets, item, index) => {
-      const previous = index === 0 ? 0 : offsets[index - 1] + (setlist.items[index - 1].customDurationSeconds ?? setlist.items[index - 1].song.durationSeconds ?? 0);
-      offsets.push(previous);
+      const before = setlist.items[index - 1];
+      // Start times include the breaks between sets.
+      offsets.push(before ? offsets[index - 1] + (before.customDurationSeconds ?? before.song.durationSeconds ?? 0) + (before.breakAfterMinutes ?? 0) * 60 : 0);
       return offsets;
     }, []),
     [setlist.items],
   );
 
-  const reorder = async (items: SetlistItem[]) => {
-    await mutateSetlist({ ...setlist, items });
-    try {
-      // Reordering goes through the mergeable song list – concurrent additions or notes of others are kept.
-      const result = await saveDoc<{ setlist: Setlist }>({
-        url: `/api/setlists/${setlist.id}`,
-        body: { songIds: items.map((item) => item.song.id), baseRevision: setlist.revision ?? null },
-        key: `setlist:${setlist.id}`,
-        title: setlist.name,
-      });
-      feedback(result);
-      await mutateSetlist(result.data?.setlist);
-      void revalidate("/api/setlists?");
-    } catch (error) {
-      toast.error(errorMessage(error));
-      await mutateSetlist();
-    }
+  // Drag & drop saves run one after another, each based on the revision the previous one produced – two quick
+  // drops used to send the same old base and the server saw the first as somebody else's change (self-conflict).
+  const [versionItem, setVersionItem] = useState<SetlistItem | null>(null);
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const revisionRef = useRef<number | null>(setlist.revision ?? null);
+  useEffect(() => {
+    revisionRef.current = setlist.revision ?? revisionRef.current;
+  }, [setlist.revision]);
+
+  const reorder = (items: SetlistItem[]) => {
+    void mutateSetlist({ ...setlist, items }, { revalidate: false });
+    const songIds = items.map((item) => item.song.id);
+    saveChain.current = saveChain.current.then(async () => {
+      try {
+        // Reordering goes through the mergeable song list – concurrent additions or notes of others are kept.
+        const result = await saveDoc<{ setlist: Setlist }>({
+          url: `/api/setlists/${setlist.id}`,
+          body: { songIds, baseRevision: revisionRef.current },
+          key: `setlist:${setlist.id}`,
+          title: setlist.name,
+          supersedes: true,
+        });
+        feedback(result);
+        if (result.data?.setlist?.revision) revisionRef.current = result.data.setlist.revision;
+        await mutateSetlist(result.data?.setlist, { revalidate: false });
+        void revalidate("/api/setlists?");
+      } catch (error) {
+        toast.error(errorMessage(error));
+        await mutateSetlist();
+      }
+    });
+    return saveChain.current;
   };
 
   const replaceSongs = async (songIds: string[]) => {
@@ -166,7 +184,7 @@ function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist:
 
   const editNote = async (item: SetlistItem) => {
     const note = await confirm({
-      title: t(`Übergang nach „${item.song.title}“`),
+      title: t("Übergang nach „{0}“", { 0: item.song.title }),
       description: t("z. B. „direkt rein“, „Ansage Bassist“, „Capo raus“."),
       confirmLabel: t("Speichern"),
       input: { defaultValue: item.transitionNotes ?? "", placeholder: t("Übergangsnotiz") },
@@ -205,16 +223,22 @@ function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist:
             renderItem={(item, index, handle) => {
               const audio = item.song.audioVersions[0];
               const active = Boolean(audio && player.track?.url === audio.fileUrl && player.playing);
+              const bpm = item.customTempoBpm ?? item.song.tempoBpm;
               return (
                 <div className="bg-surface px-2 py-2.5 sm:px-3">
+                  {item.sectionLabel ? (
+                    <button type="button" onClick={() => setVersionItem(item)} className="type-eyebrow mb-1.5 flex w-full items-center gap-3 px-1 pt-1 text-left text-accent-text">
+                      {item.sectionLabel}<span className="h-px flex-1 bg-border" aria-hidden />
+                    </button>
+                  ) : null}
                   <div className="flex items-center gap-2 sm:gap-3">
                     <span {...handle} className="cursor-grab touch-none p-1 text-subtle active:cursor-grabbing" aria-label={t("Verschieben")}><GripVertical className="size-4" /></span>
                     <span className="w-6 text-right text-sm font-semibold tabular-nums text-muted">{index + 1}</span>
                     <div className="min-w-0 flex-1">
                       <Link href={`/app/songs/${item.song.id}`} className="block truncate text-[15px] font-medium hover:underline">{item.song.title}</Link>
                       <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
-                        {item.customKeySignature ?? item.song.keySignature ? <span>{item.customKeySignature ?? item.song.keySignature}</span> : null}
-                        {formatBpm(item.song.tempoBpm) ? <span>{formatBpm(item.song.tempoBpm)}</span> : null}
+                        {item.customKeySignature ?? item.song.keySignature ? <span className={cn(item.customKeySignature && "font-medium text-accent-text")}>{item.customKeySignature ?? item.song.keySignature}</span> : null}
+                        {formatBpm(bpm) ? <span className={cn(Boolean(item.customTempoBpm) && "font-medium text-accent-text")}>{formatBpm(bpm)}</span> : null}
                         <span className="tabular-nums">{t("ab")} {formatDuration(startOffsets[index]) === "–" ? "0:00" : formatDuration(startOffsets[index])}</span>
                         {item.song.workflowStatus !== "approved" ? <Badge tone="warning">{t("nicht bühnenreif")}</Badge> : null}
                       </div>
@@ -234,6 +258,7 @@ function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist:
                       trigger={({ toggle }) => <Button size="icon-sm" variant="ghost" onClick={toggle} aria-label={t("Aktionen")}><MoreHorizontal /></Button>}
                       items={[
                         { label: item.transitionNotes ? t("Übergang bearbeiten") : t("Übergang notieren"), icon: <MessageSquareText />, onSelect: () => void editNote(item) },
+                        { label: t("Gig-Version, Abschnitt & Pause …"), icon: <SlidersHorizontal />, onSelect: () => setVersionItem(item) },
                         { type: "separator" },
                         { label: t("Aus Setlist entfernen"), icon: <X />, danger: true, onSelect: () => void replaceSongs(setlist.items.filter((entry) => entry.id !== item.id).map((entry) => entry.song.id)) },
                       ]}
@@ -244,13 +269,37 @@ function SongsTab({ setlist, mutateSetlist }: { setlist: Setlist; mutateSetlist:
                       <MessageSquareText className="size-3" /> {item.transitionNotes}
                     </button>
                   ) : null}
+                  {item.breakAfterMinutes && index < setlist.items.length - 1 ? (
+                    <button type="button" onClick={() => setVersionItem(item)} className="mt-2.5 flex w-full items-center gap-3 text-xs text-muted">
+                      <span className="h-px flex-1 bg-border" aria-hidden /><Coffee className="size-3.5" />{t("Pause · {0} Min.", { 0: item.breakAfterMinutes })}<span className="h-px flex-1 bg-border" aria-hidden />
+                    </button>
+                  ) : null}
                 </div>
               );
             }}
           />
           <div className="mt-3 flex items-center justify-between gap-3">
-            <Button icon={<Plus />} onClick={() => setAddOpen(true)}>{t("Songs hinzufügen")}</Button>
-            <span className="text-sm text-muted">{t("Gesamt")} <span className="font-semibold text-fg">{formatTotalDuration(setlist.totalSeconds)}</span></span>
+            <div className="flex flex-wrap gap-2">
+              <Button icon={<Plus />} onClick={() => setAddOpen(true)}>{t("Songs hinzufügen")}</Button>
+              {/* Practice playlist: all current recordings of the set in order (songs without recording are skipped). */}
+              {setlist.items.some((item) => item.song.audioVersions[0]) ? (
+                <Button
+                  variant="ghost"
+                  icon={<Headphones />}
+                  onClick={() => player.playQueue(setlist.items.flatMap((item) => {
+                    const audio = item.song.audioVersions[0];
+                    return audio ? [{ url: audio.fileUrl, title: item.song.title, subtitle: setlist.name, songId: item.song.id }] : [];
+                  }))}
+                >
+                  {t("Alles anhören")}
+                </Button>
+              ) : null}
+            </div>
+            <span className="text-right text-sm text-muted">
+              {t("Gesamt")} <span className="font-semibold text-fg">{formatTotalDuration(setlist.totalSeconds)}</span>
+              {setlist.breakSeconds ? <span className="block text-xs">{t("mit Pausen {0}", { 0: formatTotalDuration(setlist.totalSeconds + setlist.breakSeconds) })}</span> : null}
+            </span>
+            <GigVersionDialog setlist={setlist} item={versionItem} onClose={() => setVersionItem(null)} onSaved={() => void mutateSetlist()} />
           </div>
         </>
       )}
@@ -535,6 +584,7 @@ export function SetlistDetailView({ setlistId }: { setlistId: string }) {
   const [tab, setTab] = useState<Tab>((params.get("tab") as Tab | null) ?? "songs");
   const confirm = useConfirm();
   const toast = useToast();
+  const undoToast = useUndoToast();
   const feedback = useSaveFeedback();
   const revalidate = useRevalidate();
 
@@ -579,8 +629,9 @@ export function SetlistDetailView({ setlistId }: { setlistId: string }) {
     const ok = await confirm({ title: t(`„${setlist.name}“ löschen?`), description: t("Die Songs selbst bleiben erhalten."), confirmLabel: t("Löschen"), tone: "danger" });
     if (!ok) return;
     try {
-      await api.delete(`/api/setlists/${setlist.id}`);
-      await revalidate("/api/setlists");
+      const { trashId } = await api.delete<{ trashId?: string }>(`/api/setlists/${setlist.id}`);
+      undoToast(t("Setlist gelöscht."), setlist.bandId, trashId);
+      await revalidate("/api/setlists?");
       router.push("/app/setlists");
     } catch (err) {
       toast.error(errorMessage(err));
@@ -645,7 +696,7 @@ export function SetlistDetailView({ setlistId }: { setlistId: string }) {
       {tab === "songs" ? <SongsTab setlist={setlist} mutateSetlist={mutateSetlist} /> : null}
       {aiOrderOpen ? <AiOrderDialog setlist={setlist} open={aiOrderOpen} onClose={() => setAiOrderOpen(false)} onApplied={(next) => void mutateSetlist(next)} /> : null}
       {tab === "rehearsal" ? <RehearsalTab setlist={setlist} /> : null}
-      {tab === "tasks" ? <TaskBoard setlistId={setlist.id} /> : null}
+      {tab === "tasks" ? <TaskBoard setlistId={setlist.id} bandId={setlist.bandId} /> : null}
       {tab === "details" ? <DetailsTab key={setlist.updatedAt} setlist={setlist} mutateSetlist={mutateSetlist} /> : null}
 
       {tab === "songs" && setlist.items.length > 0 && (setlist.instruments.length > 0 || setlist.equipment.length > 0) ? (

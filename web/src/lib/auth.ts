@@ -86,13 +86,30 @@ export function safeEqual(a: string, b: string): boolean {
 export function getClientIp(request: NextRequest): string | null {
   const parsed = Number(process.env.TRUSTED_PROXY_COUNT ?? 1);
   const hops = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 1;
+  // Without a trusted proxy every forwarding header is set by the client itself and must be ignored.
+  if (hops === 0) return null;
   const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded && hops > 0) {
+  if (forwarded) {
     const entries = forwarded.split(",").map((entry) => entry.trim()).filter(Boolean);
     const candidate = entries[Math.max(0, entries.length - hops)];
     if (candidate) return candidate.slice(0, 64);
   }
   return request.headers.get("x-real-ip")?.trim().slice(0, 64) || null;
+}
+
+/** IPv6 clients usually control a whole /64 – rate limits therefore count per /64 network. */
+export function rateLimitAddress(ipAddress: string | null): string {
+  if (!ipAddress) return "unknown";
+  const address = ipAddress.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  if (!address.includes(":") || /^::ffff:\d+\.\d+\.\d+\.\d+$/.test(address)) {
+    return address.replace(/^::ffff:/, "");
+  }
+  const [head = "", tail = ""] = address.split("::");
+  const headParts = head ? head.split(":") : [];
+  const tailParts = tail ? tail.split(":") : [];
+  const missing = Math.max(0, 8 - headParts.length - tailParts.length);
+  const groups = address.includes("::") ? [...headParts, ...Array(missing).fill("0"), ...tailParts] : headParts;
+  return `${groups.slice(0, 4).map((group) => group || "0").join(":")}::/64`;
 }
 
 /** Re-sends the session cookie so its lifetime follows the sliding server-side expiry. */
@@ -152,65 +169,73 @@ export function clearCsrfCookie(response: NextResponse): void {
   });
 }
 
-function getRateLimitKey(email: string, ipAddress: string | null): string {
-  return `${email.toLowerCase()}|${ipAddress ?? "unknown"}`;
+function getRateLimitKey(identifier: string, ipAddress: string | null): string {
+  return `${identifier.toLowerCase()}|${rateLimitAddress(ipAddress)}`;
 }
 
-export async function assertLoginAllowed(email: string, ipAddress: string | null): Promise<void> {
-  const key = getRateLimitKey(email, ipAddress);
-  const entry = await prisma.authRateLimit.findUnique({ where: { key } });
-  if (!entry) {
-    return;
-  }
+export type RateLimitOptions = {
+  /**
+   * Additional limit per identifier (account) regardless of the client address, so rotating addresses does not
+   * reset the budget. Only for identifiers that belong to one account (e-mail, `2fa:<email>`, `reset:<email>`).
+   */
+  accountLimit?: number;
+};
 
-  if (entry.blockedUntil && entry.blockedUntil > new Date()) {
+function rateLimitBuckets(identifier: string, ipAddress: string | null, options?: RateLimitOptions): Array<{ key: string; max: number }> {
+  const buckets = [{ key: getRateLimitKey(identifier, ipAddress), max: LOGIN_MAX_ATTEMPTS }];
+  if (options?.accountLimit) buckets.push({ key: `account|${identifier.toLowerCase()}`, max: options.accountLimit });
+  return buckets;
+}
+
+export async function assertLoginAllowed(identifier: string, ipAddress: string | null, options?: RateLimitOptions): Promise<void> {
+  const keys = rateLimitBuckets(identifier, ipAddress, options).map((bucket) => bucket.key);
+  const blocked = await prisma.authRateLimit.findFirst({ where: { key: { in: keys }, blockedUntil: { gt: new Date() } }, select: { key: true } });
+  if (blocked) {
     throw new AuthError("Zu viele Anmeldeversuche. Bitte in ein paar Minuten erneut versuchen.", 429);
   }
 }
 
-export async function registerFailedLogin(email: string, ipAddress: string | null): Promise<void> {
-  const key = getRateLimitKey(email, ipAddress);
-  const now = new Date();
-  const existing = await prisma.authRateLimit.findUnique({ where: { key } });
-
-  if (!existing) {
-    await prisma.authRateLimit.create({
-      data: {
-        key,
-        attempts: 1,
-        windowStart: now,
-      },
-    });
-    return;
+/**
+ * Counts a failed attempt atomically (single INSERT … ON CONFLICT statement): parallel requests can neither lose
+ * increments nor fail on the first insert. Returns true when a bucket is (now) blocked.
+ */
+export async function registerFailedLogin(identifier: string, ipAddress: string | null, options?: RateLimitOptions): Promise<boolean> {
+  let blocked = false;
+  const windowSeconds = LOGIN_WINDOW_MS / 1000;
+  for (const bucket of rateLimitBuckets(identifier, ipAddress, options)) {
+    const rows = await prisma.$queryRaw<Array<{ attempts: number }>>`
+      INSERT INTO "AuthRateLimit" ("key", "attempts", "windowStart", "blockedUntil", "updatedAt")
+      VALUES (${bucket.key}, 1, now(), NULL, now())
+      ON CONFLICT ("key") DO UPDATE SET
+        "attempts" = CASE WHEN "AuthRateLimit"."windowStart" < now() - make_interval(secs => ${windowSeconds})
+          THEN 1 ELSE "AuthRateLimit"."attempts" + 1 END,
+        "windowStart" = CASE WHEN "AuthRateLimit"."windowStart" < now() - make_interval(secs => ${windowSeconds})
+          THEN now() ELSE "AuthRateLimit"."windowStart" END,
+        "updatedAt" = now()
+      RETURNING "attempts"`;
+    const attempts = Number(rows[0]?.attempts ?? 0);
+    if (attempts >= bucket.max) {
+      blocked = true;
+      await prisma.authRateLimit.update({
+        where: { key: bucket.key },
+        data: { blockedUntil: new Date(Date.now() + LOGIN_WINDOW_MS) },
+      });
+    }
   }
-
-  const elapsedMs = now.getTime() - existing.windowStart.getTime();
-  if (elapsedMs > LOGIN_WINDOW_MS) {
-    await prisma.authRateLimit.update({
-      where: { key },
-      data: {
-        attempts: 1,
-        windowStart: now,
-        blockedUntil: null,
-      },
-    });
-    return;
-  }
-
-  const attempts = existing.attempts + 1;
-  await prisma.authRateLimit.update({
-    where: { key },
-    data: {
-      attempts,
-      blockedUntil: attempts >= LOGIN_MAX_ATTEMPTS ? new Date(now.getTime() + LOGIN_WINDOW_MS) : null,
-    },
-  });
+  return blocked;
 }
 
-export async function clearFailedLogin(email: string, ipAddress: string | null): Promise<void> {
-  const key = getRateLimitKey(email, ipAddress);
-  await prisma.authRateLimit.deleteMany({ where: { key } });
+export async function clearFailedLogin(identifier: string, ipAddress: string | null, options?: RateLimitOptions): Promise<void> {
+  const keys = rateLimitBuckets(identifier, ipAddress, options).map((bucket) => bucket.key);
+  await prisma.authRateLimit.deleteMany({ where: { key: { in: keys } } });
 }
+
+/** Per-account budgets (independent of the client address). */
+export const ACCOUNT_LIMITS = {
+  password: { accountLimit: 40 },
+  twoFactor: { accountLimit: 10 },
+  reset: { accountLimit: 10 },
+} satisfies Record<string, RateLimitOptions>;
 
 export async function createSession(
   user: SessionPayload,
@@ -257,6 +282,13 @@ export async function revokeOtherSessions(userId: string, currentToken: string |
     },
     data: { revokedAt: new Date() },
   });
+}
+
+/** Database id of the session this request belongs to. */
+export async function currentSessionId(request: NextRequest): Promise<string | null> {
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
+  return (await prisma.authSession.findUnique({ where: { sessionHash: hashSessionToken(token) }, select: { id: true } }))?.id ?? null;
 }
 
 const UNVERIFIED_ALLOWED = ["/api/auth/", "/api/account/"];
@@ -364,17 +396,23 @@ const memberFilter = (userId: string) => ({ members: { some: { userId, role: { n
 const guestSetlistFilter = (userId: string) => ({ guestAccess: { some: { member: { userId, role: "guest" as const } } } });
 
 export async function assertSongAccess(userId: string, songId: string, options: AccessOptions = {}): Promise<{ bandId: string }> {
-  const song = await prisma.song.findFirst({
-    where: options.allowGuest
-      ? { id: songId, OR: [{ band: memberFilter(userId) }, { setlistItems: { some: { setlist: guestSetlistFilter(userId) } } }] }
-      : { id: songId, band: memberFilter(userId) },
-    select: { bandId: true },
-  });
-
-  if (!song) {
-    throw new AuthError("Song nicht gefunden oder kein Zugriff.", 404);
+  const member = await prisma.song.findFirst({ where: { id: songId, band: memberFilter(userId) }, select: { bandId: true } });
+  if (member) {
+    return member;
   }
-  return song;
+  if (options.allowGuest) {
+    // Guests only see songs of setlists shared with them – and only setlists of the song's OWN band
+    // (a setlist entry must never grant access to a song of another band).
+    const song = await prisma.song.findUnique({ where: { id: songId }, select: { bandId: true } });
+    if (song) {
+      const shared = await prisma.setlistItem.findFirst({
+        where: { songId, setlist: { AND: [guestSetlistFilter(userId), { bandId: song.bandId }] } },
+        select: { id: true },
+      });
+      if (shared) return song;
+    }
+  }
+  throw new AuthError("Song nicht gefunden oder kein Zugriff.", 404);
 }
 
 export async function assertSetlistAccess(userId: string, setlistId: string, options: AccessOptions = {}): Promise<{ bandId: string }> {

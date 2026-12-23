@@ -3,10 +3,13 @@ import {
   KEYS,
   MAJOR_KEYS,
   MINOR_KEYS,
+  WHOLE,
+  decomposeTicks,
   emptyScore,
+  eventTicks,
   keyFifths,
+  parseMeter,
   newEventId,
-  transposePitch,
   type BaseDuration,
   type DrumSound,
   type InstrumentId,
@@ -86,8 +89,22 @@ export function musicXmlToScore(source: string): { doc: ScoreDoc; title: string 
   // Guitar/bass in octave clefs are stored as written pitch (one octave above sounding).
   const writtenShift = instrument === "guitar" || instrument === "bass" ? (octaveChange === -1 ? 12 : 0) : 0;
   let pendingChord: string | undefined;
+  // Ticks per quarter in the editor: WHOLE / 4. MusicXML durations are in "divisions" per quarter.
+  const quarterTicks = WHOLE / 4;
+  let divisions = Number(text(firstAttributes, "divisions") ?? 0) || 1;
+  const measureTicks = parseMeter(doc.meter).measureTicks;
+  const pushRests = (ticks: number, at?: number) => {
+    const rests = decomposeTicks(ticks).map((part) => ({ id: newEventId(), pitches: [], duration: part.duration, dots: part.dots }) as ScoreEvent);
+    if (at === undefined) doc.events.push(...rests);
+    else doc.events.splice(at, 0, ...rests);
+    return rests.reduce((sum, event) => sum + eventTicks(event), 0);
+  };
 
   for (const measure of Array.from(part.querySelectorAll("measure"))) {
+    const measureStart = doc.events.length;
+    let filled = 0;
+    const attributesDivisions = Number(text(measure.querySelector("attributes"), "divisions") ?? 0);
+    if (attributesDivisions > 0) divisions = attributesDivisions;
     for (const child of Array.from(measure.children)) {
       if (child.nodeName === "harmony") {
         const root = text(child, "root > root-step");
@@ -121,9 +138,14 @@ export function musicXmlToScore(source: string): { doc: ScoreDoc; title: string 
       }
 
       if (!duration) {
-        if (child.querySelector("rest[measure='yes']") || child.querySelector("rest")) {
-          // Whole-measure rest without type: approximate with whole notes for the bar length.
-          doc.events.push({ id: newEventId(), pitches: [], duration: 1, dots: 0 });
+        if (child.querySelector("rest")) {
+          // Rest without <type> (MuseScore writes whole-measure rests like this): its length comes from
+          // <duration> – or the measure length for rest[measure=yes] – not "a whole note" (wrong in 3/4, 6/8 …).
+          const xmlDuration = Number(text(child, "duration") ?? 0);
+          const ticks = child.querySelector("rest[measure='yes']")
+            ? measureTicks
+            : xmlDuration > 0 ? Math.round((xmlDuration * quarterTicks) / divisions) : measureTicks;
+          filled += pushRests(ticks);
         } else {
           warnings.push("Einige Noten mit ungewöhnlicher Länge wurden übersprungen.");
         }
@@ -161,6 +183,12 @@ export function musicXmlToScore(source: string): { doc: ScoreDoc; title: string 
         event.lyric = `${value}${syllabic === "begin" || syllabic === "middle" ? "-" : ""}` || undefined;
       }
       doc.events.push(event);
+      filled += eventTicks(event);
+    }
+    // Pickup measure (implicit="yes"): fill it up with rests at the start so the following barlines stay right.
+    if (measure.getAttribute("implicit") === "yes" && filled > 0 && filled < measureTicks) {
+      pushRests(measureTicks - filled, measureStart);
+      warnings.push("Der Auftakt wurde mit Pausen auf einen ganzen Takt aufgefüllt.");
     }
   }
 
@@ -176,7 +204,8 @@ function pitchFromNote(note: Element, writtenShift: number): Pitch | null {
   const octave = Number(text(note, "pitch > octave"));
   if (!step || !Number.isFinite(octave)) return null;
   const pitch: Pitch = { step, alter: Number(text(note, "pitch > alter") ?? 0), octave };
-  return writtenShift ? transposePitch(pitch, writtenShift, pitch.alter < 0) : pitch;
+  // Whole octaves only: keep the spelling of the file (transposePitch re-spells via MIDI numbers).
+  return writtenShift ? { ...pitch, octave: pitch.octave + Math.round(writtenShift / 12) } : pitch;
 }
 
 function drumFromNote(note: Element): DrumSound | null {

@@ -17,7 +17,13 @@ const nextConfig: NextConfig = {
     proxyClientMaxBodySize: "260mb",
   },
   async rewrites() {
-    return [{ source: "/.well-known/assetlinks.json", destination: "/api/well-known/assetlinks" }];
+    return {
+      // Uploads are always served by the authenticated route. `beforeFiles` runs before Next.js looks into
+      // `public/`, so even installations that still keep files in public/uploads never serve them statically.
+      beforeFiles: [{ source: "/uploads/:path*", destination: "/api/uploads/:path*" }],
+      afterFiles: [{ source: "/.well-known/assetlinks.json", destination: "/api/well-known/assetlinks" }],
+      fallback: [],
+    };
   },
   async headers() {
     return [

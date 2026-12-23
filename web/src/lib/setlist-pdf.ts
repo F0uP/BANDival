@@ -10,12 +10,17 @@ export function toWinAnsi(value: string): string {
       if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || WIN_ANSI_EXTRAS.has(char)) {
         return char;
       }
-      if (char === "\t") return " ";
+      if (char === "\t" || char === "\n") return " ";
       if (char === "♯") return "#";
       if (char === "♭") return "b";
       return "";
     })
     .join("");
+}
+
+/** Multi-line text: splits BEFORE converting (toWinAnsi knows no line breaks). */
+export function toWinAnsiLines(value: string): string[] {
+  return value.split(/\r\n|\r|\n/).map(toWinAnsi);
 }
 
 function formatDuration(totalSeconds: number | null | undefined): string {
@@ -50,6 +55,8 @@ export type SetlistPdfInput = {
     tempoBpm: number | null;
     durationSeconds: number | null;
     transitionNotes: string | null;
+    sectionLabel?: string | null;
+    breakAfterMinutes?: number | null;
   }>;
 };
 
@@ -89,7 +96,7 @@ export async function renderSetlistPdf(input: SetlistPdfInput): Promise<Uint8Arr
   y -= 16;
 
   if (input.description) {
-    for (const rawLine of toWinAnsi(input.description).split(/\r?\n/).slice(0, 4)) {
+    for (const rawLine of toWinAnsiLines(input.description).slice(0, 4)) {
       page.drawText(truncate(rawLine, oblique, 10, contentWidth), { x: margin, y, size: 10, font: oblique, color: muted });
       y -= 14;
     }
@@ -100,10 +107,15 @@ export async function renderSetlistPdf(input: SetlistPdfInput): Promise<Uint8Arr
   y -= 30;
 
   for (const item of input.items) {
-    const needed = item.transitionNotes ? 54 : 40;
+    const needed = (item.transitionNotes ? 54 : 40) + (item.sectionLabel ? 24 : 0) + (item.breakAfterMinutes ? 26 : 0);
     if (y - needed < margin) {
       page = pdf.addPage(pageSize);
       y = pageSize[1] - margin - 10;
+    }
+
+    if (item.sectionLabel) {
+      page.drawText(truncate(toWinAnsi(item.sectionLabel.toUpperCase()), bold, 11, contentWidth), { x: margin, y: y + 6, size: 11, font: bold, color: accent });
+      y -= 24;
     }
 
     const number = String(item.position).padStart(2, " ");
@@ -133,6 +145,16 @@ export async function renderSetlistPdf(input: SetlistPdfInput): Promise<Uint8Arr
     }
 
     y -= 16;
+
+    if (item.breakAfterMinutes) {
+      const label = `Pause · ${item.breakAfterMinutes} min`;
+      const width = bold.widthOfTextAtSize(label, 11);
+      const center = pageSize[0] / 2;
+      page.drawLine({ start: { x: margin, y: y + 14 }, end: { x: center - width / 2 - 10, y: y + 14 }, thickness: 0.8, color: line });
+      page.drawText(label, { x: center - width / 2, y: y + 10, size: 11, font: bold, color: muted });
+      page.drawLine({ start: { x: center + width / 2 + 10, y: y + 14 }, end: { x: pageSize[0] - margin, y: y + 14 }, thickness: 0.8, color: line });
+      y -= 26;
+    }
   }
 
   return pdf.save();

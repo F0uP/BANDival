@@ -45,10 +45,15 @@ export async function prepareRegistration(input: RegistrationInput, ipAddress: s
         where: { tokenHash: hashInviteToken(input.inviteToken), revokedAt: null, acceptedAt: null, expiresAt: { gt: new Date() } },
       })
     : null;
-  const useInvite = invite && invite.email.toLowerCase() === input.email ? invite : null;
+  if (input.inviteToken && invite && invite.email.toLowerCase() !== input.email.toLowerCase()) {
+    // Silently ignoring the invitation would create a separate band instead of joining.
+    throw new AuthError(`Diese Einladung gilt für ${invite.email}. Bitte registriere dich mit dieser Adresse oder bitte um eine neue Einladung.`, 400);
+  }
+  const useInvite = invite && invite.email.toLowerCase() === input.email.toLowerCase() ? invite : null;
 
   const mode = getRegistrationMode();
-  if (mode !== "open" && !useInvite) {
+  // "closed" = no new accounts at all (also not with an invitation; existing accounts can still join bands).
+  if (mode === "closed" || (mode === "invite" && !useInvite)) {
     const hasUsers = (await prisma.appUser.count({ take: 1 })) > 0;
     if (hasUsers) {
       throw new AuthError(

@@ -17,6 +17,8 @@ export type ClickSegment = {
   /** e.g. "4/4", "6/8" – null = 4/4 */
   timeSignature: string | null;
   durationSeconds: number | null;
+  /** Silence after this song instead of the general gap (set break). */
+  gapAfterSeconds?: number | null;
 };
 
 const RATE = 22050;
@@ -24,11 +26,16 @@ const DEFAULT_DURATION = 210;
 const MAX_TOTAL_SECONDS = 4 * 3600;
 const ffmpegBinary = () => process.env.FFMPEG_PATH?.trim() || "ffmpeg";
 
+/**
+ * Beats per bar as counted by the live metronome (web + Android): compound meters 6/8, 9/8, 12/8 are counted in
+ * dotted quarters (2, 3, 4 beats) and the BPM refers to them – otherwise the exported click would run 3× too fast.
+ */
 function meter(timeSignature: string | null): { beats: number; unit: number } {
   const match = timeSignature?.match(/^(\d{1,2})\/(\d{1,2})$/);
-  const beats = match ? Math.min(16, Math.max(1, Number(match[1]))) : 4;
+  const numerator = match ? Number(match[1]) : 4;
   const unit = match ? Number(match[2]) : 4;
-  return { beats, unit };
+  if (unit === 8 && numerator % 3 === 0 && numerator > 3) return { beats: numerator / 3, unit: 8 };
+  return { beats: Math.min(16, Math.max(1, numerator)), unit };
 }
 
 /** Short decaying sine burst: 1.6 kHz for the one, 1 kHz for the other beats. */
@@ -53,7 +60,7 @@ function plan(segments: ClickSegment[], options: { countInBars: number; gapSecon
   let samples = 0;
   segments.forEach((segment, index) => {
     const isLast = index === segments.length - 1;
-    const gapSamples = isLast ? Math.round(RATE * 1) : Math.round(RATE * options.gapSeconds);
+    const gapSamples = isLast ? Math.round(RATE * 1) : Math.round(RATE * (segment.gapAfterSeconds ?? options.gapSeconds));
     if (!segment.bpm || segment.bpm < 20 || segment.bpm > 400) {
       // No tempo: keep the song's length as silence so the set timing stays right.
       const silent = Math.round(RATE * (segment.durationSeconds ?? 0));

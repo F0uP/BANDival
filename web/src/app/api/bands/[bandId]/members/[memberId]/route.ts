@@ -140,7 +140,10 @@ export async function DELETE(request: NextRequest, context: Context) {
       }
     }
 
-    await prisma.bandMember.delete({ where: { id: target.id } });
+    await prisma.$transaction([
+      prisma.bandMember.delete({ where: { id: target.id } }),
+      prisma.notificationPreference.deleteMany({ where: { bandId, userId: target.userId } }),
+    ]);
 
     await writeAuditLog({
       bandId,

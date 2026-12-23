@@ -10,11 +10,22 @@ export type Track = {
   songId?: string;
 };
 
+export type AbLoop = { a: number | null; b: number | null };
+
 type PlayerContextValue = {
   track: Track | null;
   playing: boolean;
   rate: number;
   loop: boolean;
+  /** A/B loop for practising a passage (reset when the track changes). */
+  abLoop: AbLoop;
+  setAbLoop: (loop: AbLoop) => void;
+  /** Play queue ("Alles anhören" – a setlist as practice playlist). */
+  queue: Track[];
+  queueIndex: number;
+  playQueue: (tracks: Track[], startIndex?: number) => void;
+  next: () => void;
+  previous: () => void;
   audioRef: RefObject<HTMLAudioElement | null>;
   play: (track: Track) => void;
   toggle: () => void;
@@ -33,20 +44,86 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [playing, setPlaying] = useState(false);
   const [rate, setRateState] = useState(1);
   const [loop, setLoopState] = useState(false);
+  const [abLoop, setAbLoopState] = useState<AbLoop>({ a: null, b: null });
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const abRef = useRef<AbLoop>({ a: null, b: null });
+  const queueRef = useRef<{ tracks: Track[]; index: number }>({ tracks: [], index: 0 });
+  const rateRef = useRef(1);
+  const startQueueAt = useRef<(index: number) => void>(() => undefined);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
+    const onTime = () => {
+      const { a, b } = abRef.current;
+      if (a !== null && b !== null && b > a && audio.currentTime >= b) audio.currentTime = a;
+    };
+    const onEnded = () => {
+      setPlaying(false);
+      // Queue: continue with the next track (not when a single track is repeated).
+      const { tracks, index } = queueRef.current;
+      if (!audio.loop && index + 1 < tracks.length) startQueueAt.current(index + 1);
+    };
     audio.addEventListener("play", onPlay);
     audio.addEventListener("pause", onPause);
-    audio.addEventListener("ended", onPause);
+    audio.addEventListener("ended", onEnded);
+    audio.addEventListener("timeupdate", onTime);
     return () => {
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
-      audio.removeEventListener("ended", onPause);
+      audio.removeEventListener("ended", onEnded);
+      audio.removeEventListener("timeupdate", onTime);
     };
+  }, []);
+
+  const setAbLoop = useCallback((value: AbLoop) => {
+    abRef.current = value;
+    setAbLoopState(value);
+  }, []);
+
+  const load = useCallback((next: Track) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.src !== new URL(next.url, window.location.href).href) {
+      audio.src = next.url;
+      audio.playbackRate = rateRef.current;
+      setAbLoop({ a: null, b: null });
+    }
+    setTrack(next);
+    void audio.play().catch(() => setPlaying(false));
+  }, [setAbLoop]);
+
+  useEffect(() => {
+    startQueueAt.current = (index: number) => {
+      const tracks = queueRef.current.tracks;
+      const item = tracks[index];
+      if (!item) return;
+      queueRef.current = { tracks, index };
+      setQueueIndex(index);
+      load(item);
+    };
+  }, [load]);
+
+  const playQueue = useCallback((tracks: Track[], startIndex = 0) => {
+    queueRef.current = { tracks, index: startIndex };
+    setQueue(tracks);
+    setQueueIndex(startIndex);
+    const first = tracks[startIndex];
+    if (first) load(first);
+  }, [load]);
+
+  const next = useCallback(() => startQueueAt.current(queueRef.current.index + 1), []);
+  const previous = useCallback(() => {
+    const audio = audioRef.current;
+    // Like every player: "back" restarts the track first, a second press goes to the previous one.
+    if (audio && audio.currentTime > 3) {
+      audio.currentTime = abRef.current.a ?? 0;
+      return;
+    }
+    startQueueAt.current(Math.max(0, queueRef.current.index - 1));
   }, []);
 
   // Media Session: lock screen / headset controls on phones.
@@ -61,18 +138,28 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     navigator.mediaSession.setActionHandler("seekforward", () => {
       if (audioRef.current) audioRef.current.currentTime += 10;
     });
-  }, [track]);
+    const hasQueue = queueRef.current.tracks.length > 1;
+    navigator.mediaSession.setActionHandler("nexttrack", hasQueue ? () => next() : null);
+    navigator.mediaSession.setActionHandler("previoustrack", hasQueue ? () => previous() : null);
+  }, [next, previous, track]);
 
-  const play = useCallback((next: Track) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (track?.url !== next.url) {
-      audio.src = next.url;
-      audio.playbackRate = rate;
+  useEffect(() => {
+    rateRef.current = rate;
+  }, [rate]);
+
+  /** Plays a single track (ends a running queue unless the track is part of it). */
+  const play = useCallback((item: Track) => {
+    const position = queueRef.current.tracks.findIndex((entry) => entry.url === item.url);
+    if (position >= 0) {
+      queueRef.current = { ...queueRef.current, index: position };
+      setQueueIndex(position);
+    } else {
+      queueRef.current = { tracks: [], index: 0 };
+      setQueue([]);
+      setQueueIndex(0);
     }
-    setTrack(next);
-    void audio.play().catch(() => setPlaying(false));
-  }, [rate, track?.url]);
+    load(item);
+  }, [load]);
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
@@ -104,11 +191,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const close = useCallback(() => {
     audioRef.current?.pause();
     setTrack(null);
-  }, []);
+    queueRef.current = { tracks: [], index: 0 };
+    setQueue([]);
+    setAbLoop({ a: null, b: null });
+  }, [setAbLoop]);
 
-  const value = useMemo(() => ({ track, playing, rate, loop, audioRef, play, toggle, seekBy, setRate, setLoop, close }), [
-    close, loop, play, playing, rate, seekBy, setLoop, setRate, toggle, track,
-  ]);
+  const value = useMemo(() => ({
+    track, playing, rate, loop, abLoop, setAbLoop, queue, queueIndex, playQueue, next, previous, audioRef, play, toggle, seekBy, setRate, setLoop, close,
+  }), [abLoop, close, loop, next, play, playQueue, playing, previous, queue, queueIndex, rate, seekBy, setAbLoop, setLoop, setRate, toggle, track]);
 
   return (
     <PlayerContext.Provider value={value}>

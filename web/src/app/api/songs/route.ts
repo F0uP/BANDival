@@ -6,6 +6,7 @@ import { AuthError, requireAuthUser, requireBandAction, requireBandMembership, w
 import { errorResponse, json } from "@/lib/http";
 import { notifyBandMembers } from "@/lib/notifications";
 import { songInputSchema, songListSelect } from "@/lib/schemas";
+import { roleCan } from "@/lib/permissions";
 
 const createSongSchema = songInputSchema.extend({ bandId: z.string().uuid() });
 
@@ -31,7 +32,10 @@ export async function POST(request: NextRequest) {
   try {
     const session = await requireAuthUser(request);
     const parsed = createSongSchema.parse(await request.json());
-    await requireBandAction(session.userId, parsed.bandId, "songs.create");
+    const role = await requireBandAction(session.userId, parsed.bandId, "songs.create");
+    if (parsed.isPublic && !roleCan(role, "public.manage")) {
+      throw new AuthError("Nur Owner und Admins können Songs auf der Bandseite veröffentlichen.", 403);
+    }
 
     if (parsed.albumId) {
       const album = await prisma.album.findFirst({ where: { id: parsed.albumId, bandId: parsed.bandId }, select: { id: true } });

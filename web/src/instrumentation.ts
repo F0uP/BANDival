@@ -10,6 +10,9 @@ export async function register() {
   } catch (error) {
     console.error(`[security] ${error instanceof Error ? error.message : error}`);
   }
+  // Uploads moved out of public/ (served statically there) – move existing files once.
+  const { migrateLegacyUploads } = await import("@/lib/storage");
+  await migrateLegacyUploads().catch((error) => console.error("[storage] migration failed:", error instanceof Error ? error.message : error));
   const { startScheduler } = await import("@/lib/scheduler");
   startScheduler();
   // Audio conversions interrupted by a restart continue in the background.

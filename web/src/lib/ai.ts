@@ -134,7 +134,7 @@ export async function aiTranscribe(file: Buffer, fileName: string, mimeType: str
     const form = new FormData();
     form.append("file", new Blob([new Uint8Array(file)], { type: mimeType }), fileName);
     form.append("model", config.transcribeModel);
-    form.append("language", "de");
+    // No fixed language: Whisper detects it (a fixed "de" translated or garbled English memos).
     let response: Response;
     try {
       response = await fetch(`${config.baseUrl}/audio/transcriptions`, {

@@ -14,6 +14,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { Avatar, Badge, Card, CardHeader, EmptyState, Skeleton } from "@/components/ui/display";
 import { useSession } from "@/components/providers/session";
 import { AttendanceBar, AttendanceText, RsvpButtons } from "@/components/calendar/event-bits";
+import { AttentionCard, FirstStepsCard } from "@/components/dashboard/dashboard-cards";
 import { t } from "@/lib/i18n";
 import { intlLocale } from "@/lib/i18n";
 
@@ -146,7 +147,7 @@ function NextUpTicket({ event }: { event: BandEvent }) {
           {event.setlist && event.kind === "gig" ? (
             <ButtonLink href={`/app/setlists/${event.setlist.id}/stage`} size="sm" variant="accent" icon={<Radio />} className="hidden sm:inline-flex">{t("Live")}</ButtonLink>
           ) : null}
-          <RsvpButtons size="sm" value={event.availability.mine.status} onChange={(status) => void rsvp(event.id, status)} />
+          <RsvpButtons size="sm" value={event.availability.mine.status} derived={event.availability.mine.source === "calendar" || event.availability.mine.source === "day"} onChange={(status) => void rsvp(event.id, status)} />
         </div>
       </div>
     </section>
@@ -215,7 +216,7 @@ function EventRow({ event }: { event: BandEvent }) {
         </div>
       </div>
       <div className="pl-[68px] sm:pl-0">
-        <RsvpButtons size="sm" value={event.availability.mine.status} onChange={(status) => void rsvp(event.id, status)} />
+        <RsvpButtons size="sm" value={event.availability.mine.status} derived={event.availability.mine.source === "calendar" || event.availability.mine.source === "day"} onChange={(status) => void rsvp(event.id, status)} />
       </div>
     </li>
   );
@@ -254,6 +255,9 @@ function MemberDashboard() {
       </header>
 
       {events.isLoading ? <Skeleton className="h-64 rounded-[20px]" /> : next ? <NextUpTicket event={next} /> : null}
+
+      {events.data ? <FirstStepsCard hasAnswered={nextEvents.length === 0 || nextEvents.some((event) => event.availability.mine.source === "event")} /> : null}
+      <AttentionCard />
 
       <StatStrip
         loading={songs.isLoading}

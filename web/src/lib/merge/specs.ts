@@ -96,6 +96,8 @@ export const DOC_SPECS: Record<DocType, DocSpec> = {
         customKeySignature: { kind: "scalar", label: "Tonart in der Setlist", format: (value) => optional(value) },
         customTempoBpm: { kind: "scalar", label: "Tempo in der Setlist", format: (value) => optional(value, " BPM") },
         customDurationSeconds: { kind: "scalar", label: "Dauer in der Setlist", format: seconds },
+        sectionLabel: { kind: "scalar", label: "Abschnitt", format: (value) => optional(value) },
+        breakAfterMinutes: { kind: "scalar", label: "Pause danach", format: (value) => optional(value, " Min.") },
       },
     },
   },

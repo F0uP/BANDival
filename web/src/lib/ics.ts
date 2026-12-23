@@ -1,4 +1,5 @@
 import ICAL from "ical.js";
+import { isValidTimeZone, zonedTimeToUtc } from "@/lib/dates";
 
 /* ------------------------------------------------------------------ */
 /* Import                                                              */
@@ -11,22 +12,38 @@ export type ParsedBusyBlock = {
   title: string | null;
 };
 
+/** Occurrences inside the sync window per recurring event. */
 const MAX_OCCURRENCES_PER_EVENT = 800;
+/** Iterations per recurring event (also those before the window) – protects against endless rules. */
+const MAX_ITERATIONS_PER_EVENT = 200_000;
 const MAX_BLOCKS = 5000;
 
-function timeToDate(time: InstanceType<typeof ICAL.Time>): Date {
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/**
+ * Converts an ICAL time. Times with a known zone (UTC or a VTIMEZONE of the file) are exact. Floating times
+ * and TZIDs without VTIMEZONE would otherwise be read in the SERVER's zone (UTC in Docker): they are interpreted
+ * in their IANA zone name if valid, else in the calendar's zone (X-WR-TIMEZONE) or the instance default.
+ */
+function timeToDate(time: InstanceType<typeof ICAL.Time>, fallbackZone: string): Date {
   if (time.isDate) {
     // all-day values are floating dates – keep them as UTC midnight of that calendar date
     return new Date(Date.UTC(time.year, time.month - 1, time.day));
   }
-  return time.toJSDate();
+  const zone = time.zone as (InstanceType<typeof ICAL.Timezone> & { component?: unknown; tzid?: string }) | undefined;
+  const exact = zone === ICAL.Timezone.utcTimezone || Boolean(zone?.component);
+  if (exact) return time.toJSDate();
+  const tzid = (time as unknown as { timezone?: unknown }).timezone;
+  const named = typeof tzid === "string" && isValidTimeZone(tzid) ? tzid : fallbackZone;
+  const wall = zonedTimeToUtc(`${time.year}-${pad(time.month)}-${pad(time.day)}`, `${pad(time.hour)}:${pad(time.minute)}`, named);
+  return new Date(wall.getTime() + time.second * 1000);
 }
 
 /**
  * Parses an iCalendar document and returns busy intervals within [windowStart, windowEnd].
  * Recurring events are expanded, transparent ("free") and cancelled events are skipped.
  */
-export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd: Date): ParsedBusyBlock[] {
+export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd: Date, defaultZone = process.env.APP_TIMEZONE || "Europe/Berlin"): ParsedBusyBlock[] {
   const jcal = ICAL.parse(icsText);
   const root = new ICAL.Component(jcal);
   const calendars = root.name === "vcalendar" ? [root] : root.getAllSubcomponents("vcalendar");
@@ -35,14 +52,24 @@ export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd
   const rangeStart = ICAL.Time.fromJSDate(windowStart, true);
   const rangeEnd = ICAL.Time.fromJSDate(windowEnd, true);
 
+  // The ICAL timezone registry is global (shared by all users' imports): zones registered for this file are
+  // removed again afterwards so another calendar never uses a foreign definition.
+  const registered: string[] = [];
+  try {
   for (const calendar of calendars) {
     for (const vtimezone of calendar.getAllSubcomponents("vtimezone")) {
       try {
-        ICAL.TimezoneService.register(vtimezone);
+        const tzid = String(vtimezone.getFirstPropertyValue("tzid") ?? "");
+        if (tzid && !ICAL.TimezoneService.has(tzid)) {
+          ICAL.TimezoneService.register(vtimezone);
+          registered.push(tzid);
+        }
       } catch {
         // ignore malformed timezone definitions
       }
     }
+    const calendarZone = String(calendar.getFirstPropertyValue("x-wr-timezone") ?? "");
+    const fallbackZone = calendarZone && isValidTimeZone(calendarZone) ? calendarZone : defaultZone;
 
     const vevents = calendar.getAllSubcomponents("vevent");
     const masters = new Map<string, InstanceType<typeof ICAL.Event>>();
@@ -79,8 +106,8 @@ export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd
     };
 
     const pushBlock = (start: InstanceType<typeof ICAL.Time>, end: InstanceType<typeof ICAL.Time> | null, title: string | null) => {
-      const startsAt = timeToDate(start);
-      let endsAt = end ? timeToDate(end) : null;
+      const startsAt = timeToDate(start, fallbackZone);
+      let endsAt = end ? timeToDate(end, fallbackZone) : null;
       if (!endsAt || endsAt <= startsAt) {
         endsAt = start.isDate ? new Date(startsAt.getTime() + 86_400_000) : new Date(startsAt.getTime() + 60 * 60 * 1000);
       }
@@ -107,9 +134,12 @@ export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd
 
       const iterator = event.iterator();
       let next: InstanceType<typeof ICAL.Time> | null;
+      // Only occurrences INSIDE the window count towards the limit – a weekly series that started years ago
+      // must not use up its budget before the window even begins.
       let count = 0;
-      while ((next = iterator.next()) && count < MAX_OCCURRENCES_PER_EVENT && blocks.length < MAX_BLOCKS) {
-        count += 1;
+      let iterations = 0;
+      while ((next = iterator.next()) && count < MAX_OCCURRENCES_PER_EVENT && iterations < MAX_ITERATIONS_PER_EVENT && blocks.length < MAX_BLOCKS) {
+        iterations += 1;
         if (next.compare(rangeEnd) > 0) {
           break;
         }
@@ -117,10 +147,20 @@ export function parseIcsBusyBlocks(icsText: string, windowStart: Date, windowEnd
         if (details.endDate.compare(rangeStart) < 0) {
           continue;
         }
+        count += 1;
         if (isFree(details.item.component)) {
           continue;
         }
         pushBlock(details.startDate, details.endDate, details.item.summary);
+      }
+    }
+  }
+  } finally {
+    for (const tzid of registered) {
+      try {
+        ICAL.TimezoneService.remove(tzid);
+      } catch {
+        // ignore
       }
     }
   }

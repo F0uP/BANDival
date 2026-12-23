@@ -53,7 +53,8 @@ export function stableStringify(value: unknown): string {
 }
 
 function same(a: unknown, b: unknown): boolean {
-  return stableStringify(a) === stableStringify(b);
+  // Revisions stored before a field existed lack the key – that means "empty", not "changed".
+  return stableStringify(a ?? null) === stableStringify(b ?? null);
 }
 
 function defaultFormat(value: unknown): string {
@@ -222,7 +223,26 @@ class Merger {
     }
 
     // Order: diff3 over the ids that survive.
-    const alive = (items: Item[]) => items.map((item) => item.id as string).filter((id) => merged.has(id));
+    const baseAlive = (items: Item[]) => items.map((item) => item.id as string).filter((id) => merged.has(id));
+    // An item that one side deleted but that is kept (conflict decided "keep") is missing from that side's list –
+    // diff3 would take the deletion as a clear change and the item would end up at the very end. Re-insert it
+    // at its base position (after its nearest surviving predecessor) so it stays where it was.
+    const withKept = (ids: string[]) => {
+      if (!hasBase) return ids;
+      const reference = baseAlive(baseItems);
+      const result = [...ids];
+      reference.forEach((id, index) => {
+        if (result.includes(id)) return;
+        let at = 0;
+        for (let previous = index - 1; previous >= 0; previous -= 1) {
+          const found = result.indexOf(reference[previous]);
+          if (found >= 0) { at = found + 1; break; }
+        }
+        result.splice(at, 0, id);
+      });
+      return result;
+    };
+    const alive = (items: Item[]) => (items === baseItems ? baseAlive(items) : withKept(baseAlive(items)));
     const regions = diff3Merge(hasBase ? alive(baseItems) : [], alive(oursItems), alive(theirsItems));
     const describe = (orderIds: string[]) => orderIds.map((id, index) => `${index + 1}. ${itemName(id)}`).join("\n");
     let order: string[];
@@ -308,13 +328,24 @@ export function mergeDocument(spec: DocSpec, base: Item | null, ours: Item, thei
 }
 
 /** Resolves every conflict in favour of "ours" (used when a client rebases its own unsaved edits). */
+/**
+ * The option that represents one side's version. For presence conflicts that is "keep" or "delete" depending on
+ * what that side did ("gelöscht" = deleted) – not always "keep".
+ */
+export function sideOptionId(conflict: Pick<DocConflict, "kind" | "ours" | "theirs" | "options">, side: "ours" | "theirs"): string {
+  if (conflict.kind === "presence") {
+    const deleted = (side === "ours" ? conflict.ours : conflict.theirs) === "gelöscht";
+    return deleted ? "delete" : "keep";
+  }
+  return conflict.options.find((entry) => entry.id === side)?.id ?? conflict.options[side === "ours" ? 0 : 1]?.id ?? conflict.options[0].id;
+}
+
 export function mergePreferOurs(spec: DocSpec, base: Item | null, ours: Item, theirs: Item, context: MergeContext): Item {
   const first = mergeDocument(spec, base, ours, theirs, context);
   if (first.conflicts.length === 0) return first.merged;
   const choices: Record<string, Choice> = {};
   for (const conflict of first.conflicts) {
-    const option = conflict.options.find((entry) => entry.id === "ours" || entry.id === "keep") ?? conflict.options[0];
-    choices[conflict.id] = { option: option.id };
+    choices[conflict.id] = { option: sideOptionId(conflict, "ours") };
   }
   return mergeDocument(spec, base, ours, theirs, { ...context, choices }).merged;
 }

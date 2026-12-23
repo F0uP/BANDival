@@ -7,6 +7,7 @@ import { HttpError } from "@/lib/http";
 import { parseIcsBusyBlocks } from "@/lib/ics";
 
 const FETCH_TIMEOUT_MS = 15_000;
+const TOTAL_FETCH_DEADLINE_MS = 30_000;
 const MAX_ICS_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 4;
 export const SYNC_STALE_AFTER_MS = 30 * 60 * 1000;
@@ -149,6 +150,10 @@ function requestOnce(url: URL): Promise<{ status: number; location?: string; bod
         res.on("error", reject);
       },
     );
+    // `timeout` above is an idle timeout (restarts with every byte) – a server trickling one byte every few
+    // seconds would never end. The deadline bounds the whole request.
+    const deadline = setTimeout(() => req.destroy(new Error("Zeitüberschreitung beim Abrufen des Kalenders.")), TOTAL_FETCH_DEADLINE_MS);
+    req.on("close", () => clearTimeout(deadline));
     req.on("timeout", () => req.destroy(new Error("Zeitüberschreitung beim Abrufen des Kalenders.")));
     req.on("error", reject);
     req.end();

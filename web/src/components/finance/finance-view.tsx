@@ -170,7 +170,7 @@ function TransactionDialog({ open, onClose, onSaved, bandId }: { open: boolean; 
     setSaving(true);
     try {
       if (recurring) {
-        await api.post(`/api/bands/${bandId}/finance/recurring`, { amountCents: signed, category, description: description.trim() || category, dayOfMonth: Number(date.slice(8, 10)) });
+        await api.post(`/api/bands/${bandId}/finance/recurring`, { amountCents: signed, category, description: description.trim() || category, dayOfMonth: Number(date.slice(8, 10)), startMonth: date.slice(0, 7) });
       } else {
         await api.post(`/api/bands/${bandId}/finance`, { amountCents: signed, date, category, description: description.trim() || category });
       }

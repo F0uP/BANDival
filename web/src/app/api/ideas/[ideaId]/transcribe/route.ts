@@ -6,7 +6,8 @@ import { parseUuid } from "@/lib/api";
 import { aiTranscribe } from "@/lib/ai";
 import { errorResponse } from "@/lib/http";
 import { consumeRateLimit } from "@/lib/rate-limit";
-import { resolveUploadPath } from "@/lib/storage";
+import { contentTypeFor, resolveUploadPath } from "@/lib/storage";
+import path from "node:path";
 
 export const runtime = "nodejs";
 
@@ -21,8 +22,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     await consumeRateLimit(`ai:${session.userId}`, 30, 60 * 60 * 1000);
     const file = idea.fileUrl ? resolveUploadPath(idea.fileUrl) : null;
     if (!file) throw new AuthError("Diese Idee hat keine Aufnahme.", 400);
-    const text = await aiTranscribe(await readFile(file), idea.fileName ?? "memo.webm", idea.mimeType ?? "audio/webm");
-    const notes = [idea.notes, text ? `Transkript:\n${text}` : null].filter(Boolean).join("\n\n");
+    // Name and type of the file that is actually sent (after conversion it is an MP3, not the original memo).
+    const text = await aiTranscribe(await readFile(file), path.basename(file), contentTypeFor(file));
+    // Re-read the notes: the transcription can take minutes and somebody may have edited them meanwhile.
+    const latest = await prisma.idea.findUnique({ where: { id: idea.id }, select: { notes: true } });
+    if (!latest) throw new AuthError("Idee nicht gefunden.", 404);
+    const notes = [latest.notes, text ? `Transkript:\n${text}` : null].filter(Boolean).join("\n\n");
     await prisma.idea.update({ where: { id: idea.id }, data: { notes } });
     return NextResponse.json({ text, notes });
   } catch (error) {

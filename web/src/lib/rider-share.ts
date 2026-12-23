@@ -21,9 +21,13 @@ export async function createRiderShare(args: { bandId: string; eventId: string |
     const event = await prisma.event.findFirst({ where: { id: args.eventId, bandId: args.bandId }, select: { startsAt: true, endsAt: true } });
     if (!event) throw new HttpError("Termin gehört nicht zur Band.", 400);
     expiresAt = new Date((event.endsAt ?? event.startsAt).getTime() + GIG_LINK_GRACE_MS);
-    // One active link per gig is enough – reuse it.
+    // One active link per gig is enough – reuse it (with the expiry of the gig's CURRENT date).
     const existing = await prisma.riderShare.findFirst({ where: { bandId: args.bandId, eventId: args.eventId }, orderBy: { createdAt: "desc" } });
-    if (existing) return existing;
+    if (existing && expiresAt > new Date()) {
+      return existing.expiresAt?.getTime() === expiresAt.getTime()
+        ? existing
+        : prisma.riderShare.update({ where: { id: existing.id }, data: { expiresAt } });
+    }
   }
   return prisma.riderShare.create({
     data: { token: randomBytes(24).toString("base64url"), bandId: args.bandId, eventId: args.eventId, createdByUserId: args.userId, expiresAt },
@@ -57,7 +61,10 @@ export async function loadSharedRider(token: string): Promise<SharedRider | null
       event: { select: { title: true, startsAt: true, endsAt: true, venueLabel: true, loadInAt: true, soundcheckAt: true, doorsAt: true, contactName: true, status: true } },
     },
   });
-  if (!share || (share.expiresAt && share.expiresAt < new Date())) return null;
+  if (!share) return null;
+  // Gig links follow the gig: moved to a later date → the link stays valid until two weeks after the new date.
+  const expiresAt = share.event ? new Date((share.event.endsAt ?? share.event.startsAt).getTime() + GIG_LINK_GRACE_MS) : share.expiresAt;
+  if (expiresAt && expiresAt < new Date()) return null;
   if (share.event?.status === "cancelled") return null;
   await prisma.riderShare.update({ where: { id: share.id }, data: { lastViewedAt: new Date() } }).catch(() => undefined);
   return {

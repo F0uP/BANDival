@@ -134,6 +134,42 @@ export function decomposeTicks(ticks: number): Representable[] {
   return parts;
 }
 
+/** Triplet values (two thirds of the written value), longest first. */
+const TRIPLETS: Representable[] = REPRESENTABLE.filter((entry) => entry.dots === 0).map((entry) => ({ ...entry, ticks: (entry.ticks * 2) / 3 }));
+
+/** Exact split of a length into triplet values; null when it does not work out. */
+function decomposeTriplet(ticks: number): Representable[] | null {
+  const parts: Representable[] = [];
+  let rest = ticks;
+  while (rest > 0) {
+    const fit = TRIPLETS.find((entry) => entry.ticks <= rest);
+    if (!fit) return null;
+    parts.push(fit);
+    rest -= fit.ticks;
+  }
+  return parts;
+}
+
+type Segment = Representable & { triplet: boolean };
+
+/**
+ * Splits a length without losing a single tick. After an incomplete triplet group the rest of a bar is no
+ * multiple of a 32nd: triplet values are tried first, otherwise the last value absorbs the difference –
+ * the bar grid (and with it playback, cursor and every following bar) stays exact.
+ */
+function splitTicks(ticks: number, preferTriplet = false): Segment[] {
+  const mark = (parts: Representable[], triplet: boolean) => parts.map((part) => ({ ...part, triplet }));
+  const plain = decomposeTicks(ticks);
+  const missing = ticks - plain.reduce((sum, part) => sum + part.ticks, 0);
+  if (preferTriplet || missing > 0) {
+    const triplets = decomposeTriplet(ticks);
+    if (triplets) return mark(triplets, true);
+  }
+  if (missing === 0) return mark(plain, false);
+  if (plain.length === 0) return [{ duration: 32, dots: 0, ticks, triplet: false }];
+  return mark(plain, false).map((part, index) => (index === plain.length - 1 ? { ...part, ticks: part.ticks + missing } : part));
+}
+
 /* ---------- Keys & pitches ---------- */
 
 const MAJOR_FIFTHS: Record<string, number> = {
@@ -163,16 +199,36 @@ export function keyAlterations(key: string): Record<Step, number> {
   return result;
 }
 
-/** Normalises a song key like "A-Moll", "f#", "Bb major" to a notation key. */
+/**
+ * Normalises a song key like "A-Moll", "f#", "Bb major", "Es-Dur", "Fis-Moll", "H" to a notation key.
+ * "major"/"maj"/"Dur" are major (a plain leading "m" used to turn "C major" into C minor), German names
+ * (H, Es, As, Fis, Cis …) are understood, and keys outside the circle of fifths map to their enharmonic twin.
+ */
 export function normalizeKey(value: string | null | undefined): string {
-  if (!value) return "C";
-  const match = /^\s*([A-Ga-g])\s*(#|b|♯|♭|is|es)?\s*(m|min|moll|minor|-?moll)?/i.exec(value);
-  if (!match) return "C";
-  const root = match[1].toUpperCase();
-  const accidental = match[2] === "#" || match[2] === "♯" || match[2]?.toLowerCase() === "is" ? "#" : match[2] === "b" || match[2] === "♭" || match[2]?.toLowerCase() === "es" ? "b" : "";
-  const minor = Boolean(match[3]) || /moll|minor/i.test(value) || (match[1] === match[1].toLowerCase() && !match[2]);
+  const text = value?.trim() ?? "";
+  const letter = text[0] ?? "";
+  if (!/[A-Ha-h]/.test(letter)) return "C";
+  let rest = text.slice(1);
+  let accidental = "";
+  if (/^is/i.test(rest)) { accidental = "#"; rest = rest.slice(2); }
+  else if (/^es/i.test(rest)) { accidental = "b"; rest = rest.slice(2); }
+  else if (/^s(?![a-z])/i.test(rest) && /[aeAE]/.test(letter)) { accidental = "b"; rest = rest.slice(1); } // As, Es
+  else if (rest[0] === "#" || rest[0] === "♯") { accidental = "#"; rest = rest.slice(1); }
+  else if (rest[0] === "b" || rest[0] === "♭") { accidental = "b"; rest = rest.slice(1); }
+  const quality = rest.trim().replace(/^[-\s]+/, "").toLowerCase();
+  const major = /^(maj|major|dur)/.test(quality);
+  const minor = !major && (/^(m(?!aj)|min|moll|minor)/.test(quality) || (letter === letter.toLowerCase() && !accidental && quality === ""));
+  const root = letter.toUpperCase() === "H" ? "B" : letter.toUpperCase();
   const candidate = `${root}${accidental}${minor ? "m" : ""}`;
-  return KEYS.includes(candidate) ? candidate : minor ? "Am" : "C";
+  if (KEYS.includes(candidate)) return candidate;
+  // Enharmonic: same pitch class and mode from the circle of fifths (D# → Eb, A#m stays, Gbm → F#m …).
+  const pitchClass = ((STEP_SEMITONES[root as Step] ?? 0) + (accidental === "#" ? 1 : accidental === "b" ? -1 : 0) + 12) % 12;
+  const twin = (minor ? MINOR_KEYS : MAJOR_KEYS).find((key) => {
+    const keyRoot = key.replace(/m$/, "");
+    const keyClass = ((STEP_SEMITONES[keyRoot[0] as Step] ?? 0) + (keyRoot[1] === "#" ? 1 : keyRoot[1] === "b" ? -1 : 0) + 12) % 12;
+    return keyClass === pitchClass;
+  });
+  return twin ?? (minor ? "Am" : "C");
 }
 
 export function midiNumber(pitch: Pitch): number {
@@ -190,6 +246,20 @@ export function pitchFromMidi(midi: number, preferFlats = false): Pitch {
 
 export function transposePitch(pitch: Pitch, semitones: number, preferFlats?: boolean): Pitch {
   return pitchFromMidi(midiNumber(pitch) + semitones, preferFlats ?? semitones < 0);
+}
+
+/**
+ * Respells natural pitches that belong to the key under another name (F → E# in F# major/D# minor, B → Cb in
+ * Gb major/Eb minor), so transposed scores do not show accidentals the key signature already covers.
+ */
+export function spellInKey(pitch: Pitch, key: string): Pitch {
+  if (pitch.alter !== 0) return pitch;
+  const { fifths } = keyFifths(key);
+  if (fifths >= 6 && pitch.step === "F") return { step: "E", alter: 1, octave: pitch.octave };
+  if (fifths >= 7 && pitch.step === "C") return { step: "B", alter: 1, octave: pitch.octave - 1 };
+  if (fifths <= -6 && pitch.step === "B") return { step: "C", alter: -1, octave: pitch.octave + 1 };
+  if (fifths <= -7 && pitch.step === "E") return { step: "F", alter: -1, octave: pitch.octave };
+  return pitch;
 }
 
 /** Picks the octave for a newly typed step so that it is closest to the previous note (MuseScore behaviour). */
@@ -315,17 +385,17 @@ export function layoutMeasures(doc: ScoreDoc): Measure[] {
       filled = 0;
     }
     const room = measureTicks - filled;
-    // Triplets are never split (keeps groups intact); fitting notes go in as they are.
-    if (ticks <= room || event.triplet) {
+    // Fitting notes go in as they are; triplets crossing the barline are split into tied triplet values.
+    if (ticks <= room) {
       push({ eventIndex, ticks, duration: event.duration, dots: event.dots, triplet: Boolean(event.triplet), continuation: false, tieNext: Boolean(event.tie) });
       return;
     }
     const rest = isRest(event);
-    const segments = [...decomposeTicks(room)];
+    const segments = splitTicks(room, event.triplet);
     let remaining = ticks - room;
     while (remaining > 0) {
       const chunk = Math.min(remaining, measureTicks);
-      segments.push(...decomposeTicks(chunk));
+      segments.push(...splitTicks(chunk, event.triplet));
       remaining -= chunk;
     }
     segments.forEach((segment, segmentIndex) => {
@@ -335,7 +405,7 @@ export function layoutMeasures(doc: ScoreDoc): Measure[] {
         ticks: segment.ticks,
         duration: segment.duration,
         dots: segment.dots,
-        triplet: false,
+        triplet: segment.triplet,
         continuation: segmentIndex > 0,
         tieNext: rest ? false : last ? Boolean(event.tie) : true,
       });
@@ -391,7 +461,7 @@ export function transposeScore(doc: ScoreDoc, semitones: number, transposeChord:
     key: nextKey,
     events: doc.events.map((event) => ({
       ...event,
-      pitches: event.pitches.map((pitch) => transposePitch(pitch, semitones, preferFlats)),
+      pitches: event.pitches.map((pitch) => spellInKey(transposePitch(pitch, semitones, preferFlats), nextKey)),
       chord: event.chord ? transposeChord(event.chord, semitones) : undefined,
     })),
   };

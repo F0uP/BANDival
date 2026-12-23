@@ -10,7 +10,9 @@ import { useToast } from "@/components/ui/feedback";
 export function useRevalidate() {
   const { mutate } = useSWRConfig();
   return useCallback(
-    (...prefixes: string[]) => mutate((key) => typeof key === "string" && prefixes.some((prefix) => key.startsWith(prefix)), undefined, { revalidate: true }),
+    // Only the filter: revalidates and keeps the current data visible (passing `undefined` as data would clear
+    // every matching cache entry first and make lists flash empty).
+    (...prefixes: string[]) => mutate((key) => typeof key === "string" && prefixes.some((prefix) => key.startsWith(prefix))),
     [mutate],
   );
 }

@@ -46,10 +46,14 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
           originalMimeType: idea.mimeType,
           transcodeStatus: convert ? "pending" : null,
           durationSeconds: idea.durationSeconds,
+          // Tempo/key already detected for the memo are kept as suggestion for the song.
+          detectedBpm: idea.detectedBpm,
+          detectedKey: idea.detectedKey,
           isCurrent: true,
         },
       });
       if (convert) queueTranscode({ kind: "audio", id: version.id });
+      else if (idea.detectedBpm === null && idea.detectedKey === null) queueTranscode({ kind: "audio", id: version.id, task: "analyze" });
     }
     await prisma.idea.update({ where: { id: idea.id }, data: { songId: song.id } });
     await writeAuditLog({ bandId: idea.bandId, actorUserId: session.userId, action: "song_created", entityType: "song", entityId: song.id, payload: { title: song.title, fromIdea: true } });

@@ -15,6 +15,7 @@ import { Avatar, Badge, Card, EmptyState, PageHeader, SkeletonList } from "@/com
 import { Input, Textarea } from "@/components/ui/form";
 import { Menu } from "@/components/ui/navigation";
 import { useConfirm, useToast } from "@/components/ui/feedback";
+import { useUndoToast } from "@/lib/client/undo";
 import { usePlayer } from "@/components/providers/player";
 import { useSession } from "@/components/providers/session";
 import { t } from "@/lib/i18n";
@@ -129,6 +130,7 @@ function IdeaCard({ idea, aiTranscribe, onChanged }: { idea: Idea; aiTranscribe:
   const router = useRouter();
   const { me, band, can } = useSession();
   const toast = useToast();
+  const undoToast = useUndoToast();
   const confirm = useConfirm();
   const revalidate = useRevalidate();
   const [busy, setBusy] = useState(false);
@@ -176,7 +178,12 @@ function IdeaCard({ idea, aiTranscribe, onChanged }: { idea: Idea; aiTranscribe:
   const remove = async () => {
     const ok = await confirm({ title: t(`„${idea.title}“ löschen?`), confirmLabel: t("Löschen"), tone: "danger" });
     if (!ok) return;
-    await api.delete(`/api/ideas/${idea.id}`).catch((error) => toast.error(errorMessage(error)));
+    try {
+      const { trashId } = await api.delete<{ trashId?: string }>(`/api/ideas/${idea.id}`);
+      undoToast(t("Idee gelöscht."), band?.id, trashId);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
     onChanged();
   };
 
@@ -236,7 +243,7 @@ export function IdeasView() {
   const { data, isLoading, mutate } = useSWR<{ ideas: Idea[] }>(bandId ? `/api/ideas?bandId=${bandId}` : null);
   useRefreshWhilePending(Boolean(data?.ideas.some((idea) => idea.transcodeStatus === "pending")), () => void mutate());
   const ai = useAiStatus();
-  const [draft, setDraft] = useState<{ blob: Blob; seconds: number; url: string } | null>(null);
+  const [draft, setDraft] = useState<{ blob: Blob; seconds: number; url: string; fileName?: string } | null>(null);
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -249,14 +256,15 @@ export function IdeasView() {
     if (draft) URL.revokeObjectURL(draft.url);
   }, [draft]);
 
-  const save = async (blob: Blob | null, seconds: number | null, fileName?: string) => {
+  /** `text` passes title/notes directly – state set right before would not be visible in this call yet. */
+  const save = async (blob: Blob | null, seconds: number | null, fileName?: string, text?: { title: string; notes: string }) => {
     if (!bandId) return;
     setSaving(true);
     setProgress(0);
     const form = new FormData();
     form.append("bandId", bandId);
-    form.append("title", title.trim());
-    form.append("notes", notes.trim());
+    form.append("title", (text?.title ?? title).trim());
+    form.append("notes", (text?.notes ?? notes).trim());
     if (blob) form.append("file", blob, fileName ?? `idee-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.${blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"}`);
     if (seconds) form.append("durationSeconds", String(seconds));
     try {
@@ -287,7 +295,7 @@ export function IdeasView() {
               <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder={t("Notizen: Tonart, Tempo, Textidee …")} aria-label={t("Notizen")} />
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setDraft(null)}>{t("Verwerfen")}</Button>
-                <Button variant="primary" loading={saving} onClick={() => void save(draft.blob, draft.seconds)}>
+                <Button variant="primary" loading={saving} onClick={() => void save(draft.blob, draft.seconds, draft.fileName)}>
                   {saving && progress > 0 ? `${Math.round(progress)} %` : t("Speichern")}
                 </Button>
               </div>
@@ -300,15 +308,14 @@ export function IdeasView() {
                 <Button variant="ghost" icon={<Pencil />} onClick={() => {
                   const text = window.prompt(t("Textidee / Notiz"));
                   if (text?.trim()) {
-                    setNotes(text.trim());
-                    setTitle(text.trim().split("\n")[0].slice(0, 60));
-                    void save(null, null);
+                    void save(null, null, undefined, { title: text.trim().split("\n")[0].slice(0, 60), notes: text.trim() });
                   }
                 }}>{t("Notiz")}</Button>
               </div>
               <input ref={fileRef} type="file" accept={AUDIO_ACCEPT} className="hidden" onChange={(event) => {
                 const file = event.target.files?.[0];
-                if (file) setDraft({ blob: file, seconds: 0, url: URL.createObjectURL(file) });
+                // Keep the original file name (and extension) – otherwise an MP3 is stored as ".webm".
+                if (file) setDraft({ blob: file, seconds: 0, url: URL.createObjectURL(file), fileName: file.name });
                 event.target.value = "";
               }} />
             </div>

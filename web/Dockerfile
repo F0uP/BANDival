@@ -36,8 +36,9 @@ COPY --from=builder --chown=app:nodejs /app/prisma.config.ts ./prisma.config.ts
 COPY --from=builder --chown=app:nodejs /app/scripts ./scripts
 COPY --from=builder --chown=app:nodejs /app/next.config.ts ./next.config.ts
 
-RUN mkdir -p /app/public/uploads /app/public/exports /app/backups /app/.next/cache \
-  && chown -R app:nodejs /app/public/uploads /app/public/exports /app/backups /app/.next/cache
+# Uploads live outside of public/ – Next.js serves public/ statically, bypassing the permission checks.
+RUN mkdir -p /app/data/uploads /app/backups /app/.next/cache \
+  && chown -R app:nodejs /app/data /app/backups /app/.next/cache
 
 USER app
 EXPOSE 3000

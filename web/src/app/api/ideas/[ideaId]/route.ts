@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { AuthError, getBandRole, requireAuthUser, requireBandMembership } from "@/lib/auth";
 import { parseUuid } from "@/lib/api";
 import { errorResponse } from "@/lib/http";
-import { cancelAudioWork, deleteAudioFiles } from "@/lib/audio";
+import { moveToTrash } from "@/lib/trash";
 
 const patchSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
@@ -43,10 +43,8 @@ export async function DELETE(request: NextRequest, context: Context) {
     if (idea.createdByUserId !== session.userId && role !== "owner" && role !== "admin") {
       throw new AuthError("Nur eigene Ideen können gelöscht werden.", 403);
     }
-    await prisma.idea.delete({ where: { id: idea.id } });
-    await cancelAudioWork("idea", idea.id);
-    await deleteAudioFiles(idea);
-    return NextResponse.json({ ok: true });
+    const trashId = await moveToTrash({ kind: "idea", ids: [idea.id], bandId: idea.bandId, title: idea.title, userId: session.userId });
+    return NextResponse.json({ ok: true, trashId });
   } catch (error) {
     return errorResponse(error);
   }

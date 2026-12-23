@@ -42,6 +42,9 @@ Migrationen laufen beim Container-Start automatisch. Auch Datenbanken älterer V
 
 Feste Version statt `latest`: in `.env` `BANDIVAL_TAG=2.0.0` setzen und `sh deploy.sh` ausführen.
 
+> [!IMPORTANT]
+> **Update von Versionen vor Dezember 2026:** Das Upload-Volume wird jetzt unter `/app/data/uploads` statt `/app/public/uploads` eingehängt (Dateien unter `public/` hat Next.js ohne Rechteprüfung ausgeliefert). Bitte die aktuelle `docker-compose.yml` übernehmen – die Daten bleiben im selben Volume `bandival_uploads_data` erhalten. Ältere Compose-Dateien funktionieren weiter, der Container warnt dann aber beim Start.
+
 ## Rollback
 
 Alten Tag in `.env` setzen und `sh deploy.sh` ausführen. Migrationen sind nur vorwärts gerichtet – vor Updates deshalb ein Backup anlegen:

@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { AuthError, assertEventAccess, requireAuthUser, writeAuditLog } from "@/lib/auth";
+import { assertEventAccess, requireAuthUser } from "@/lib/auth";
 import { parseUuid } from "@/lib/api";
 import { errorResponse } from "@/lib/http";
+import { setRsvp } from "@/lib/rsvp";
 
 const upsertSchema = z.object({
   /** `null` removes the explicit answer so the calendar/day availability applies again. */
@@ -35,34 +36,9 @@ export async function PUT(request: NextRequest, context: Context) {
   try {
     const session = await requireAuthUser(request);
     const eventId = parseUuid((await context.params).eventId, "Termin-ID");
-    const { bandId } = await assertEventAccess(session.userId, eventId);
+    await assertEventAccess(session.userId, eventId);
     const payload = upsertSchema.parse(await request.json());
-
-    const event = await prisma.event.findUnique({ where: { id: eventId }, select: { title: true, status: true } });
-    if (!event || event.status === "availability_template") {
-      throw new AuthError("Termin nicht gefunden.", 404);
-    }
-
-    if (payload.status === null) {
-      await prisma.eventAvailability.deleteMany({ where: { eventId, userId: session.userId } });
-      return NextResponse.json({ availability: null });
-    }
-
-    const availability = await prisma.eventAvailability.upsert({
-      where: { eventId_userId: { eventId, userId: session.userId } },
-      create: { eventId, userId: session.userId, status: payload.status, note: payload.note ?? null },
-      update: { status: payload.status, note: payload.note === undefined ? undefined : payload.note },
-    });
-
-    await writeAuditLog({
-      bandId,
-      actorUserId: session.userId,
-      action: "availability_updated",
-      entityType: "event",
-      entityId: eventId,
-      payload: { status: payload.status, title: event.title },
-    });
-
+    const availability = await setRsvp({ eventId, userId: session.userId, status: payload.status, note: payload.note });
     return NextResponse.json({ availability });
   } catch (error) {
     return errorResponse(error, "Verfügbarkeit konnte nicht gespeichert werden.");

@@ -17,5 +17,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ slu
       venueLabel: gig.venueLabel, notes: null, status: gig.status, updatedAt: gig.updatedAt, url: `${baseUrl}/b/${data.band.slug}`,
     })),
   });
-  return new NextResponse(body, { headers: { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "public, max-age=900" } });
+  return new NextResponse(body, {
+    headers: {
+      "Content-Type": "text/calendar; charset=utf-8",
+      "Cache-Control": "public, max-age=900",
+      // A real file name: browsers/OSes that download instead of subscribing at least get an importable .ics.
+      "Content-Disposition": `inline; filename="${slug.replace(/[^a-z0-9-]/gi, "")}-konzerte.ics"`,
+    },
+  });
 }

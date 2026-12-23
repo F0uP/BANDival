@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
-import { authSecret } from "@/lib/secret-box";
+import { authSecret, previousAuthSecret } from "@/lib/secret-box";
 
 /** RFC 6238 TOTP (SHA-1, 30 s, 6 digits) – compatible with all common authenticator apps. */
 
@@ -89,8 +89,29 @@ export function generateRecoveryCodes(count = 10): string[] {
   });
 }
 
-export function hashRecoveryCode(code: string): string {
+function hashRecoveryCodeWith(secret: string, code: string): string {
   return createHash("sha256")
-    .update(`${authSecret()}:recovery:${code.trim().toLowerCase().replace(/\s/g, "")}`)
+    .update(`${secret}:recovery:${code.trim().toLowerCase().replace(/\s/g, "")}`)
     .digest("hex");
+}
+
+export function hashRecoveryCode(code: string): string {
+  return hashRecoveryCodeWith(authSecret(), code);
+}
+
+/** Hashes for the current and (during an AUTH_SECRET rotation) the previous secret. */
+export function recoveryCodeHashes(code: string): string[] {
+  const previous = previousAuthSecret();
+  return [hashRecoveryCode(code), ...(previous ? [hashRecoveryCodeWith(previous, code)] : [])];
+}
+
+/**
+ * Accepts recovery codes with or without the dash, with spaces or in upper case (phones capitalise).
+ * Returns the canonical "xxxxx-xxxxx" form, or null if the input cannot be a recovery code.
+ */
+export function normalizeRecoveryCode(input: string): string | null {
+  const compact = input.toLowerCase().replace(/[\s-]/g, "");
+  if (compact.length !== 10 || /^\d+$/.test(compact)) return null;
+  if (![...compact].every((char) => CODE_ALPHABET.includes(char))) return null;
+  return `${compact.slice(0, 5)}-${compact.slice(5)}`;
 }

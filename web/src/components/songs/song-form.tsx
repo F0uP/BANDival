@@ -8,6 +8,7 @@ import type { Album, SongStatus } from "@/lib/client/types";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
 import { t } from "@/lib/i18n";
+import { useSession } from "@/components/providers/session";
 
 export type SongFormValues = {
   title: string;
@@ -111,6 +112,7 @@ export function SongFormFields({
   compact?: boolean;
 }) {
   const keyListId = useId();
+  const { can } = useSession();
   const set = <K extends keyof SongFormValues>(key: K, value: SongFormValues[K]) => onChange({ ...values, [key]: value });
   const linkValid = !values.spotifyUrl.trim() || Boolean(toSpotifyEmbedUrl(values.spotifyUrl) || toYouTubeEmbedUrl(values.spotifyUrl));
 
@@ -173,7 +175,7 @@ export function SongFormFields({
         )}
       </Field>
 
-      {!compact ? (
+      {!compact && can("public.manage") ? (
         <Switch
           checked={values.isPublic}
           onChange={(value) => set("isPublic", value)}

@@ -16,6 +16,6 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
-android/*.jks
-android/*.keystore
+*.jks
+*.keystore
 android/keystore.properties
